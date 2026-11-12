@@ -1,6 +1,8 @@
 # BLE Pairing Code Security: User Guide
 
-**Applies to:** KeyMod, KVM-GO, and other Openterface KVM devices with Bluetooth LE.
+**Applies to:** KeyMod and any other Openterface KVM model whose current release
+includes Bluetooth LE. KVM-GO builds currently ship without Bluetooth, so this
+guide does not apply to them.
 
 This guide explains what the Bluetooth pairing code is, how to change it, how to
 reset it, and what it does and does not protect. It is written for end users.
@@ -45,8 +47,7 @@ is not a secret. Change it after the first pairing.
 1. Make sure no other phone is currently paired. If one is, remove it first
    (see section 5) or perform a factory reset (see section 6).
 2. Open your phone's Bluetooth settings and select the KVM. The default name is
-   `KeyMod` or `KVM-GO`, depending on the model. A custom name may have been
-   set.
+   `KeyMod`. A custom name may have been set.
 3. When the phone asks for a PIN, enter the current code. Out of the box this is
    `666666`.
 4. Confirm the pairing. The LED confirms success (see section 9).
@@ -148,16 +149,16 @@ to control of the target.
 
 ## 9. LED feedback
 
-The LED shows the Bluetooth state. Exact colors depend on the model.
+The KeyMod LED shows the Bluetooth state.
 
-| Event | KeyMod (single-color LED) | KVM-GO (RGB LED) |
-| --- | --- | --- |
-| Ready to pair / advertising | Slow blink | Blue pulse |
-| Phone connected | Solid | Solid green |
-| Phone disconnected | Fast blink | Red flash |
-| Pairing succeeded | Solid for about 1 second | Solid blue for about 1 second |
-| Pairing failed or wrong code | Blinking for about 1 second | Fast red flash for about 1 second |
-| BOOT hold reached 5 seconds | Fast blink until release | Not applicable |
+| Event | LED behavior |
+| --- | --- |
+| Ready to pair / advertising | Slow blink |
+| Phone connected | Solid |
+| Phone disconnected | Fast blink |
+| Pairing succeeded | Solid for about 1 second |
+| Pairing failed or wrong code | Blinking for about 1 second |
+| BOOT hold reached 5 seconds | Fast blink until release |
 
 ## 10. Troubleshooting
 

@@ -40,17 +40,18 @@ things happen together:
 
 1. **A temporary code is generated.** The KVM keeps it in memory with a
    countdown timer. When the timer runs out, the code is gone.
-2. **The device opens up and drops your connection.** About 0.4 seconds after
-   the code is issued, the KVM disconnects the current phone and advertises
-   openly, so the other phone can find it immediately. No manual "forget" is
-   needed. Your pairing is **not erased yet**.
-3. **The handover completes when the invited phone pairs.** Only at the moment
-   that phone starts pairing is your stored bond erased, freeing the slot for
-   theirs. A successful pairing consumes the code; the new phone is now the
-   sole owner.
+2. **The device opens up and starts advertising while you stay connected.**
+   A second connection slot is reserved for the invited phone; it can scan and
+   connect whenever it is ready, fast or slow.
+3. **The handover completes when the invited phone connects.** At that exact
+   moment your link is dropped and your stored pairing is erased, freeing the
+   slot for the new phone's pairing. A successful pairing consumes the code;
+   the new phone is now the sole owner.
 
-If you cancel the invite or it expires before any phone pairs, the KVM returns
-to its normal state with **your pairing intact** — just reconnect.
+Because the old link is only dropped when the invited phone actually connects,
+there is no timing race: it does not matter how fast or slow the other phone
+is. If you cancel the invite or it expires before any phone connects, the KVM
+returns to its normal state with **your pairing intact** — just reconnect.
 
 ## 3. Before you start
 
@@ -72,20 +73,17 @@ visibility or pairing limit you configured.
    channel works, because it is just a six-digit number. It is not a password
    that protects a account; it only works for a few minutes and only once.
 4. On the other phone, open Bluetooth settings and select the KVM (default name
-   `KeyMod`). It appears normally once the KVM has dropped the old connection.
+   `KeyMod`). It appears normally while your connection stays up.
 5. When the pairing dialog asks for a PIN, enter the **invite code**, not your
    permanent PIN.
-6. Pairing succeeds. The code is now invalid. If the other person tries the
-   same code again, pairing fails.
+6. The moment the other phone connects, your link is dropped and the KVM
+   completes the handover with the new phone. Pairing succeeds; the code is
+   now invalid.
 
 **Order matters.** Issue the code while the current phone is still connected.
 The issue command is only accepted over an encrypted Bluetooth link or USB, so
-you cannot issue a code after disconnecting.
-
-If the other phone still cannot find the KVM, wait a second or two: the KVM
-drops the old connection about 0.4 seconds after the code is issued, and it
-advertises openly from that moment. Also confirm the invite has not expired
-(section 6).
+you cannot issue a code after disconnecting. Cancelling works from the app for
+as long as your phone is still connected.
 
 ## 5. Testing with a single phone
 
@@ -93,11 +91,12 @@ You do not need a second phone to verify the feature. The same phone can play
 both roles in sequence:
 
 1. Connect the phone to the KVM and issue an invite code. Note the six digits.
-   The KVM disconnects you (your pairing is still stored on it for now).
+   The KVM stays connected to you and starts advertising for the next phone.
 2. In iOS Settings → Bluetooth, forget the KVM (your phone keeps its old
-   pairing, which would otherwise conflict).
+   pairing, which would otherwise conflict), then disconnect in the app. The
+   invite keeps counting down.
 3. In the app, scan and connect again. When iOS asks for the PIN, enter the
-   invite code; the KVM erases the old pairing as the pairing starts. Success
+   invite code; the KVM erases the old pairing when you connect. Success
    proves the code works.
 4. To confirm it is single-use, forget the device again and try pairing with
    the **same** code. It should be rejected. Issue a new code and pairing works
@@ -109,9 +108,9 @@ The countdown controls **the code**, not the Bluetooth connection.
 
 | Event | Result |
 | --- | --- |
-| Timer expires before the other phone pairs | The code is gone, and your pairing is still intact — reconnect normally. Issue a new code for another handover. |
+| Timer expires before the other phone connects | The code is gone and share advertising stops. Your pairing is still intact — reconnect or keep using the device. |
 | Timer expires after the other phone connects but before it pairs | The link stays up, but the code is invalid, so pairing falls back to the permanent PIN. Disconnect, issue a new code, and retry. |
-| Other phone starts pairing | Your stored pairing is erased at that moment; cancelling afterwards cannot bring it back. |
+| Other phone connects | Your link is dropped at that moment and your stored pairing is erased; cancelling afterwards cannot bring it back. |
 | Other phone pairs successfully | Code is consumed immediately; timer no longer matters. |
 | KVM is power-cycled | Code is removed from memory; pairings behave as stored. |
 | Factory reset | Code is removed and every pairing is erased. |

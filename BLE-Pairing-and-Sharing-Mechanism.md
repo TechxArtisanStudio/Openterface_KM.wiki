@@ -135,17 +135,10 @@ WCH 栈支持的过滤策略：
 
 ## 5. 连接管理
 
-- `HAL/include/config.h` 中 `PERIPHERAL_MAX_CONNECTION=1`，应用只维护一个 `peripheralConnList`。
-- 所有通知和 CH9329 响应都发往 `peripheralConnList.connHandle`。
-- 非分享窗口下，第二个连接建立时 `Peripheral_LinkEstablished()` 会立即调用 `GAPRole_TerminateLink()` 拒绝新连接。
-- WCH 栈有 `GAPROLE_CONNECTED_ADV` 状态，但“连接中还能广播”不等于“能稳定接第二台”。
-
-曾实测把 `PERIPHERAL_MAX_CONNECTION` 改为 2，编译通过且静态内存几乎不变（链接期 bss 不变，开销在 `BLE_MEMHEAP_SIZE=8192` 的运行时堆里）。但没有解决以下问题，故未采用：
-
-1. 应用层单连接状态需要改成连接表；
-2. 两台同时连上会争抢 HID 上报通道，需要 owner 仲裁；
-3. 白名单和 `NO_PAIRING` 两道闸门仍然存在；
-4. 3 连接下运行时堆是否够用必须上板验证。
+- `HAL/include/config.h` 中 `PERIPHERAL_MAX_CONNECTION=2`，配套 `BLE_MEMHEAP_SIZE=10240`（build/makefile）。第二个连接槽位是分享交接的基础：**受邀手机随时可以连接，不受旧机是否在线影响**。
+- 应用层仍以 `peripheralConnList` 跟踪“当前主连接”；分享接管（`Peripheral_LinkEstablished()` 的 takeover 分支）在新机连接那一刻采纳新 handle 并断开旧 handle，通知与应答随之切换到新链路。BLE-Eth 隧道层本就按 `BLE_ETH_MAX_CONNECTIONS=2` 设计。
+- 非分享状态下，第二个连接建立时会被立即断开（保持单租户语义）。
+- 曾实测 `PERIPHERAL_MAX_CONNECTION=2` 配 8 KB 堆：链接期 bss 几乎不变（开销在运行时堆），因此把堆提升到 10 KB（bss +2 KB，RAM 约 84.3%）。**待台架确认**：双链路并存时堆是否充足、WCH ROM 在连接中发起的广播是否为可连接广播（这决定新机能否在旧机在线时扫到并连上）。
 
 ## 6. CH9329 安全命令 `0x22`
 
@@ -168,27 +161,28 @@ WCH 栈支持的过滤策略：
 
 ## 7. 设备分享机制
 
-### 7.1 当前实现：邀请码 + 自动交接（延迟换绑）
+### 7.1 当前实现：邀请码 + 双连接热接管（事件驱动，无时序假设）
 
-`0x22 0x0A` 把控制权一次性交出去。生成邀请码（RAM 中的 6 位随机码，TTL 钳位 30..600 秒）的同时：
+`0x22 0x0A` 把控制权交出去。生成邀请码（RAM 中的 6 位随机码，TTL 钳位 30..600 秒）的同时：
 
-1. 把配对模式刷回 `WAIT_FOR_REQ`，可见性按“邀请有效期内强制开放”执行（`GAP_FILTER_POLICY_ALL` + advData 带全名）；
-2. 约 400 ms 后（保证 `0x0A` 应答先离开旧链路）断开当前链路；
-3. 新手机在 TTL 内连接。**连接建立时**（`Peripheral_LinkEstablished`）通过缓存的对端地址区分身份：旧机重连会被直接拒绝（窗口期内不能抢回唯一连接槽位）；其他对端视为受邀手机，**立即擦除旧 bond**——此时配对尚未开始（安全请求在数个 tick 后才触发），因此不会有 NV 操作落在 SMP 进行中；
-4. 配对开始（`GAPBOND_PAIRING_STATE_STARTED`）时仅在 `bondCount >= max_bonds` 时兜底擦除（正常路径下此时表已空，不会执行）；
-5. 配对成功（`BONDED`）后邀请码被消费，按原配置恢复可见性策略（连接中延后到断连执行）。
+1. 把配对模式刷回 `WAIT_FOR_REQ`（邀请有效期内强制兜底）；
+2. **旧机保持连接不动**，在活链路上重开广播：`Peripheral_OpenShareAdvertising()` 先写 `GAP_FILTER_POLICY_ALL` 和带全名的广播载荷，再做一次 `ADVERT_ENABLED` 的 FALSE→TRUE 切换进入 `CONNECTED_ADV`。角色层只在下次 `MakeDiscoverable` 时套用这些参数，全部同步完成，没有任何“等 X 毫秒”；
+3. 受邀手机在 TTL 内随时扫描、随时连接——协议栈为它保留了第二个连接槽位；
+4. **新机连接那一刻**（`Peripheral_LinkEstablished` takeover 分支）：采纳新链路 → 擦除旧 bond（对端地址与缓存的旧机地址不匹配时）→ 断开旧链路。三步由同一个连接事件驱动，事件顺序即执行顺序；
+5. 随后的配对由固件主动发起，`PasscodeCB()` 返回邀请码；`BONDED` 成功后邀请码被消费、分享广播关闭，可见性策略按配置恢复（连接中延后到断连执行）。
 
-**窗口期内的行为**：旧机重连会被拒绝，直到邀请被取消（仅 USB 可用——旧链路已断，BLE 通道发不了 `0x0B`）或 TTL 到期。**取消与过期都可逆**：新机尚未连接时 bond 一直保留，旧机随后可直接重连；新机一旦连接，旧 bond 即被擦除，从那一刻起不可逆。
+为什么这样没有时序竞争：旧机断开不是定时器驱动的，而是“新机连接”这一个事件触发的。手机快慢只影响新机何时到来，不影响交接的正确性；旧机在窗口期内掉线（用户手动断开、App 退出）也没关系——新机走空闲路径连接，擦 bond、配对，结果相同。
 
-兜底逻辑：
+取消与过期：
 
-- 邀请码有效期内，`Peripheral_RefreshPairingMode()` 和 `Peripheral_ApplyAdvVisibility()` 强制开放策略，`PasscodeCB()` 也只认邀请码，旧机无法用固定 PIN 抢占窗口。
-- 身份判定：每次连接建立时缓存对端地址（`g_owner_addr`）；邀请有效期内，匹配该地址的重连视为旧机抢回（拒绝），不匹配的视为受邀手机（擦 bond 并放行）。iOS 地址轮换后旧机的重连可能被判为受邀手机——此时其 bond 已被擦除，需等 TTL 到期后用固定 PIN 重新配对。
-- 竞态：新机在旧链路断开前就连上（第二个连接），走 takeover 分支采纳新链路、断开旧链路，同样先擦 bond。
-- TTL 到期（周期任务检测）清除邀请码并恢复正常策略；`0x0B` 取消会同时撤销已排定的断链事件。
-- 出厂重置同样清除邀请码。
+- **旧机在线时随时可以取消**（`0x0B`）——链路还在，App 直接可发；取消会关闭分享广播并恢复原策略，bond 完好（新机尚未连接时）。
+- TTL 到期由周期任务检测：关闭分享广播、清除邀请码、恢复策略。
+- 新机一旦连接（擦 bond 发生在这一刻），交接进入不可逆阶段。
+- 出厂重置同样清除邀请码并关闭分享广播。
 
-历史方案（已废弃）：早期实现只在“连接中”尝试重开广播（CONNECTED_ADV），让第二台手机扫描并接管。该方案因单连接槽位、`NO_PAIRING` 和白名单三道闸门实际不可用，已由上述自动交接取代。中间版本曾在生成邀请码时立即擦除全部 bond，导致“取消分享后旧机连不上”，已改为延迟换绑。
+身份判定：每次连接建立时缓存对端地址（`g_owner_addr`）。邀请有效期内，新连接若不匹配旧机地址则擦 bond；匹配（旧机重连）则不动 bond。iOS 地址轮换后旧机重连可能被判为受邀手机——其 bond 被擦，需在邀请过期后用固定 PIN 重新配对。
+
+历史方案（已废弃）：①“连接中重开广播 + 接管”（单连接槽位 + `NO_PAIRING` + 白名单三道闸门，不可用）；②“发码后定时断开旧机”（400 ms 定时器 + 断链/重连竞速，不同手机快慢不一导致不可靠）。现行方案以第二个连接槽位 + 事件驱动接管取代两者。
 
 ### 7.2 行为时序
 
@@ -200,27 +194,33 @@ sequenceDiagram
     participant New as 新手机
 
     Host->>FW: 0x22 0x0A + TTL
-    FW->>FW: 生成邀请码（保留旧 bond）, 刷开放策略
+    FW->>FW: 生成邀请码, 刷 WAIT_FOR_REQ
+    FW->>FW: 活链路上重开广播 (ALL + 全名, CONNECTED_ADV)
     FW-->>Host: status + 邀请码 + TTL
-    Note over FW: 延迟约 400 ms, 保证回包先发出
-    FW->>Old: 断开链路
-    New->>FW: 扫描并连接
-    FW->>FW: 识别为新机（非旧机地址）, 擦除旧 bond
+    Note over Old,FW: 旧机保持连接, 无定时断开
+    New->>FW: 扫描并连接 (第二连接槽位)
+    FW->>FW: takeover: 采纳新链路, 擦除旧 bond, 断开旧链路
     FW->>New: 要求配对, PasscodeCB 返回邀请码
     New->>FW: 提交邀请码
-    FW->>FW: 配对成功, 消费邀请码, 应用配置的可见性
+    FW->>FW: 配对成功, 消费邀请码, 关闭分享广播
     FW->>New: 正常控制链路
 ```
 
 实现要点：
 
-1. `Peripheral_BeginShareHandover()` 刷新配对模式后，有链路则调度 `SBP_SHARE_DISCONNECT_EVT`（约 400 ms，`GAPRole_TerminateLink`，不复位系统），无链路则立即刷新可见性。**不在此时擦除 bond**。
-2. 每次连接建立时在 `AdoptConnection` 缓存对端地址；邀请有效期内，旧机地址的重连被拒绝（窗口期内不能抢回），其他对端在 `LinkEstablished` 里**连接时擦除 bond**——早于 SMP 启动，配对过程中不再有 NV 操作。
-3. `PairStateCB` 的 `STARTED` 分支仅在 `bondCount >= max_bonds` 时兜底擦除（正常路径为 no-op）。
-4. 邀请有效期内 `PasscodeCB()` 始终返回邀请码，旧机无法用固定 PIN 抢占窗口。
-5. `0x0B` 取消同时撤销已排定的断链；取消或 TTL 到期（周期任务检测）清除邀请码并恢复策略，旧机随后可重连（bond 未被擦时）。
-6. 新机 `BONDED` 成功后才清除邀请码并刷新可见性；连接中的刷新照旧延后到断连执行。
-7. 广播重启统一走 `SBP_ADV_RESTART_EVT` 延迟执行（见第 4.2 节），避免停止广播的异步清零把使能位覆盖掉。
+1. `Peripheral_BeginShareHandover()` 只做两件事：刷配对模式 + 在活链路上重开广播；**没有断链定时器**。
+2. `Peripheral_OpenShareAdvertising()` 先写策略/载荷再做 `ADVERT_ENABLED` 的 FALSE→TRUE 切换；角色层在下次 `MakeDiscoverable` 时套用，同步无竞态。需要 `PERIPHERAL_MAX_CONNECTION>=2`。
+3. `Peripheral_LinkEstablished()` 在 `AdoptConnection()` **之前**快照对端地址（否则缓存已被新机覆盖）；非旧机对端连接时擦除 bond，早于 SMP 启动。
+4. 旧链路的断开只发生在 takeover 分支里，由新机连接这一个事件触发。
+5. `PairStateCB` 的 `STARTED` 分支仅在 `bondCount >= max_bonds` 时兜底擦除（正常路径为 no-op）。
+6. 邀请有效期内 `PasscodeCB()` 始终返回邀请码；`RefreshPairingMode()`/`ApplyAdvVisibility()` 强制开放策略。
+7. 取消（`0x0B`，旧机在线时 App 可直接发）、TTL 到期、出厂重置都会走 `Peripheral_CloseShareAdvertising()` + 策略刷新。
+8. 无链路时的广播重启仍走 `SBP_ADV_RESTART_EVT` 延迟执行（见第 4.2 节）；活链路上的分享广播不经过该路径。
+
+台架待验证项：
+
+- WCH ROM 在连接中发起的广播是否为**可连接**广播（若为 NONCONN，新机能扫到但连不上——那样就要退回“发码即断链”的方案并接受一次时序假设）；
+- 双链路并存期间 10 KB 堆是否充足（两台各挂 GATT 订阅 + BLE-Eth 隧道时）。
 
 取舍说明：
 

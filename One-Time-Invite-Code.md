@@ -18,7 +18,7 @@ tools are needed for the normal sharing flow.
 | Uses | Once | Consumed as soon as the new phone pairs successfully |
 | Stored on device | No | Held in memory only; a power cycle removes it |
 | Permanent PIN | Unchanged | The invite code temporarily replaces it during sharing |
-| Effect on your pairing | Removed | Issuing a code erases every bond; your phone must pair again to take the device back |
+| Effect on your pairing | Kept until handover completes | Your bond is only erased once the invited phone starts pairing; cancelling or expiry keeps it |
 | Phones needed | Two (or one, for testing) | See section 5 for the one-phone test |
 
 ## 1. The problem it solves
@@ -40,15 +40,17 @@ things happen together:
 
 1. **A temporary code is generated.** The KVM keeps it in memory with a
    countdown timer. When the timer runs out, the code is gone.
-2. **Your pairing is erased.** Every stored bond is removed, so the previous
-   phone can no longer reconnect as an owner. The permanent PIN is untouched.
-3. **Your connection is dropped.** About 0.4 seconds after the code is issued,
-   the KVM disconnects the current phone and starts advertising openly, so the
-   other phone can find it immediately. No manual "forget" is needed.
+2. **The device opens up and drops your connection.** About 0.4 seconds after
+   the code is issued, the KVM disconnects the current phone and advertises
+   openly, so the other phone can find it immediately. No manual "forget" is
+   needed. Your pairing is **not erased yet**.
+3. **The handover completes when the invited phone pairs.** Only at the moment
+   that phone starts pairing is your stored bond erased, freeing the slot for
+   theirs. A successful pairing consumes the code; the new phone is now the
+   sole owner.
 
-The other phone connects and enters the code in the standard iOS or Android
-pairing dialog. A successful pairing consumes the code; the new phone is now
-the sole owner and can share the device onward in the same way.
+If you cancel the invite or it expires before any phone pairs, the KVM returns
+to its normal state with **your pairing intact** — just reconnect.
 
 ## 3. Before you start
 
@@ -91,11 +93,12 @@ You do not need a second phone to verify the feature. The same phone can play
 both roles in sequence:
 
 1. Connect the phone to the KVM and issue an invite code. Note the six digits.
-   The KVM disconnects you and erases your pairing.
-2. In iOS Settings → Bluetooth, forget the KVM (your phone still holds the old
-   pairing even though the KVM no longer does).
+   The KVM disconnects you (your pairing is still stored on it for now).
+2. In iOS Settings → Bluetooth, forget the KVM (your phone keeps its old
+   pairing, which would otherwise conflict).
 3. In the app, scan and connect again. When iOS asks for the PIN, enter the
-   invite code. Success proves the code works.
+   invite code; the KVM erases the old pairing as the pairing starts. Success
+   proves the code works.
 4. To confirm it is single-use, forget the device again and try pairing with
    the **same** code. It should be rejected. Issue a new code and pairing works
    again.
@@ -106,10 +109,11 @@ The countdown controls **the code**, not the Bluetooth connection.
 
 | Event | Result |
 | --- | --- |
-| Timer expires before the other phone pairs | The code is gone. The KVM has no stored pairings and keeps advertising openly; any phone can pair with the permanent PIN. Issue a new code if you want a controlled handover. |
+| Timer expires before the other phone pairs | The code is gone, and your pairing is still intact — reconnect normally. Issue a new code for another handover. |
 | Timer expires after the other phone connects but before it pairs | The link stays up, but the code is invalid, so pairing falls back to the permanent PIN. Disconnect, issue a new code, and retry. |
+| Other phone starts pairing | Your stored pairing is erased at that moment; cancelling afterwards cannot bring it back. |
 | Other phone pairs successfully | Code is consumed immediately; timer no longer matters. |
-| KVM is power-cycled | Code is removed from memory; the erased pairings stay erased. |
+| KVM is power-cycled | Code is removed from memory; pairings behave as stored. |
 | Factory reset | Code is removed and every pairing is erased. |
 
 In short, the timer is **not a lease on the connection**. The handover
@@ -120,10 +124,10 @@ disconnect happens when the code is issued, not when it expires.
 - **This is a handover, not shared control.** While the invited phone is
   connected, the previous phone is offline. Two people cannot control the same
   computer at the same time.
-- **Issuing a code erases your pairing.** To take the device back you must pair
-  again — with the permanent PIN, or with a new invite code issued by the other
-  phone. Cancelling the invite or letting it expire does **not** restore your
-  bond.
+- **Your bond is erased only once the invited phone starts pairing.** Cancel
+  the invite or let it expire, and you can reconnect as before. But once the
+  other phone commits to pairing, taking the device back means pairing again —
+  with the permanent PIN, or with a new invite code issued by the other phone.
 - **Keep the code private for its lifetime.** Anyone who sees it within the
   time limit can pair before the intended recipient, because the first
   successful pairing consumes it.
@@ -154,7 +158,7 @@ the firmware is the old share-window build; update it.
 
 **How do I cancel a share before it expires?**
 Tap **Cancel invite** in the app, or use the USB command in Appendix A. This
-invalidates the code immediately. It does **not** restore your erased pairing.
+invalidates the code immediately and keeps your pairing — reconnect as normal.
 
 ## Appendix A: Advanced USB commands (integrators)
 

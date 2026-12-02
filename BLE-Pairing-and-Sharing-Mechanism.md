@@ -168,25 +168,26 @@ WCH 栈支持的过滤策略：
 
 ## 7. 设备分享机制
 
-### 7.1 当前实现：邀请码 + 自动交接（换绑）
+### 7.1 当前实现：邀请码 + 自动交接（延迟换绑）
 
 `0x22 0x0A` 把控制权一次性交出去。生成邀请码（RAM 中的 6 位随机码，TTL 钳位 30..600 秒）的同时：
 
-1. 擦除全部 bond（换绑语义，旧机之后需重新配对）；
-2. 把配对模式刷回 `WAIT_FOR_REQ`（bond 数为 0 时本来就如此；邀请码有效期内还会强制兜底）；
-3. 约 400 ms 后（保证 `0x0A` 应答先离开旧链路）断开当前链路；
-4. 断开后正常走可见性刷新：无 bond → `GAP_FILTER_POLICY_ALL` + advData 带全名，新手机可以扫描到。
+1. 把配对模式刷回 `WAIT_FOR_REQ`，可见性按“邀请有效期内强制开放”执行（`GAP_FILTER_POLICY_ALL` + advData 带全名）；
+2. 约 400 ms 后（保证 `0x0A` 应答先离开旧链路）断开当前链路；
+3. 新手机在 TTL 内连接并发起配对，`PasscodeCB()` 返回邀请码而不是固定 PIN；
+4. **配对开始时**（`GAPBOND_PAIRING_STATE_STARTED`）才擦除旧 bond，为新 bond 腾出槽位；
+5. 配对成功（`BONDED`）后邀请码被消费，按原配置恢复可见性策略（连接中延后到断连执行）。
 
-新手机在 TTL 内连接并发起配对，`PasscodeCB()` 返回邀请码而不是固定 PIN；配对成功（`BONDED`）后邀请码被消费，按原配置恢复可见性策略（连接中延后到断连执行）。
+**取消与过期都是可逆的**：bond 在新机真正开始配对前一直保留，所以 `0x0B` 取消或 TTL 到期后，旧手机可以直接重连（已绑定链路用存储的 LTK 加密）。只有当新机已经走到配对流程，旧 bond 才被擦除——从那一刻起取消邀请也无法恢复。
 
-兜底与清理：
+兜底逻辑：
 
-- 邀请码有效期内，`Peripheral_RefreshPairingMode()` 和 `Peripheral_ApplyAdvVisibility()` 强制开放策略，防止擦除失败把新机锁在门外；`PasscodeCB()` 也只认邀请码，旧机无法用固定 PIN 抢占窗口。
+- 邀请码有效期内，`Peripheral_RefreshPairingMode()` 和 `Peripheral_ApplyAdvVisibility()` 强制开放策略，`PasscodeCB()` 也只认邀请码，旧机无法用固定 PIN 抢占窗口。
 - 如果新机在旧链路断开前就连上（竞态），`Peripheral_LinkEstablished()` 会采纳新链路并断开旧链路，邀请码保留到配对成功。
-- `0x0B` 取消或 TTL 到期只清除邀请码并恢复正常策略，**不恢复旧 bond**——设备保持无 bond 的开放状态，等待下一台手机配对。
+- TTL 到期（周期任务检测）清除邀请码并恢复正常策略；旧 bond 仍在，旧机可重连。
 - 出厂重置同样清除邀请码。
 
-历史方案（已废弃）：早期实现只在“连接中”尝试重开广播（CONNECTED_ADV），让第二台手机扫描并接管。该方案因单连接槽位、`NO_PAIRING` 和白名单三道闸门实际不可用，已由上述自动交接取代。
+历史方案（已废弃）：早期实现只在“连接中”尝试重开广播（CONNECTED_ADV），让第二台手机扫描并接管。该方案因单连接槽位、`NO_PAIRING` 和白名单三道闸门实际不可用，已由上述自动交接取代。中间版本曾在生成邀请码时立即擦除全部 bond，导致“取消分享后旧机连不上”，已改为延迟换绑。
 
 ### 7.2 行为时序
 
@@ -198,7 +199,7 @@ sequenceDiagram
     participant New as 新手机
 
     Host->>FW: 0x22 0x0A + TTL
-    FW->>FW: 生成邀请码, 擦除全部 bond
+    FW->>FW: 生成邀请码（保留旧 bond）
     FW->>FW: pairMode = WAIT_FOR_REQ, 可见性 = ALL + 全名
     FW-->>Host: status + 邀请码 + TTL
     Note over FW: 延迟约 400 ms, 保证回包先发出
@@ -206,16 +207,17 @@ sequenceDiagram
     New->>FW: 扫描并连接
     FW->>New: 要求配对, PasscodeCB 返回邀请码
     New->>FW: 提交邀请码
+    FW->>FW: 配对开始, 擦除旧 bond 腾出槽位
     FW->>FW: 配对成功, 消费邀请码, 应用配置的可见性
     FW->>New: 正常控制链路
 ```
 
 实现要点：
 
-1. `Peripheral_BeginShareHandover()` 擦除全部 bond 后刷新配对模式；有链路则调度 `SBP_SHARE_DISCONNECT_EVT`（约 400 ms，`GAPRole_TerminateLink`，不复位系统），无链路则立即刷新可见性。
-2. 邀请有效期内 `Peripheral_RefreshPairingMode()` 强制 `WAIT_FOR_REQ`、`Peripheral_ApplyAdvVisibility()` 强制 `restricted=0`，防止 bond 擦除失败把新机锁在门外。
+1. `Peripheral_BeginShareHandover()` 刷新配对模式后，有链路则调度 `SBP_SHARE_DISCONNECT_EVT`（约 400 ms，`GAPRole_TerminateLink`，不复位系统），无链路则立即刷新可见性。**不在此时擦除 bond**。
+2. 邀请有效期内 `Peripheral_RefreshPairingMode()` 强制 `WAIT_FOR_REQ`、`Peripheral_ApplyAdvVisibility()` 强制 `restricted=0`，保证新机可扫描、可连接、可配对。
 3. 邀请有效期内 `PasscodeCB()` 始终返回邀请码，旧机无法用固定 PIN 抢占窗口。
-4. `0x0B` 或 TTL 到期（周期任务检测）只清除邀请码并恢复正常策略，**不恢复旧 bond**。
+4. 旧 bond 延迟到 `GAPBOND_PAIRING_STATE_STARTED` 且邀请仍有效时才擦除，为新 bond 腾出槽位；取消/过期（周期任务检测）不清 bond，旧机可直接重连。
 5. 新机 `BONDED` 成功后才清除邀请码并刷新可见性；连接中的刷新照旧延后到断连执行。
 6. `Peripheral_LinkEstablished()` 的 takeover 分支保留作竞态兜底，且不再提前清除邀请码。
 7. 广播重启统一走 `SBP_ADV_RESTART_EVT` 延迟执行（见第 4.2 节），避免停止广播的异步清零把使能位覆盖掉。
@@ -253,7 +255,7 @@ LED 状态约定：0=未初始化，1=广播，2=已连接，3=断开，4=错误
 | T7 | `0x22 0x0A` 生成邀请码，旧机在线 | 回包先返回，旧机随后自动断开 |
 | T8 | 新机在 TTL 内用邀请码配对 | 配对成功，旧 bond 已清除 |
 | T9 | 新机输错码后重试 | TTL 内仍可用同一邀请码 |
-| T10 | `0x0B` 或 TTL 到期 | 邀请码失效，设备无 bond 且开放 |
+| T10 | `0x0B` 或 TTL 到期 | 邀请码失效；旧 bond 保留，旧机可直接重连 |
 | T11 | `visibility=1`，新机配对后断开 | 白名单 + 隐藏名字恢复，第三台被拒 |
 | T12 | 出厂重置 | bond、PIN 覆盖、槽位、可见性、邀请码全部回默认 |
 

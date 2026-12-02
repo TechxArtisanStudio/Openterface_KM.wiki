@@ -1,0 +1,260 @@
+# BLE 配对、可见性与设备分享机制说明
+
+本文说明 Openterface KM 固件中 BLE 配对、bond 管理、广播可见性、一次性邀请码和设备分享的完整机制。内容基于 2026-12-02 的代码状态；文中明确区分“当前已实现”和“已确定但待实施”的部分。
+
+## 1. 术语与边界
+
+| 术语 | 含义 |
+| --- | --- |
+| Central | 主动发起连接的设备，通常是手机或电脑 |
+| Peripheral | 本固件所在的 BLE 从设备，即 KVM 控制器 |
+| bond | 配对成功后保存在 NV/Flash 中的长期密钥（LTK/IRK 等）记录 |
+| max_bonds | 允许保存的最大 bond 数，范围 1..4，默认 1 |
+| 白名单（White List） | 链路层过滤表，只有表内地址可扫描/连接，取决于过滤策略 |
+| 解析列表（Resolving List） | 保存对端 IRK，用于识别手机轮换的随机私有地址 |
+| advData | 广播包数据，被动扫描即可看到 |
+| scanRspData | 扫描响应数据，只有主动扫描请求后才会返回 |
+| 连接槽位 | 协议栈可同时维持的外设连接数，当前为 1 |
+
+关键代码位置：
+
+- `APP/ble_pair_config.c/.h`：Flash 中持久化的配对配置
+- `APP/peripheral.c`：GAP 角色、广播策略、配对回调、CH9329 安全命令
+- `APP/include/peripheral.h`：TMOS 事件定义
+- `HAL/include/config.h`：`PERIPHERAL_MAX_CONNECTION` 编译期配置
+
+## 2. 整体状态机
+
+```mermaid
+flowchart TD
+    A[开机 / 广播中] --> B{Central 发起连接}
+    B -- 拒绝 --> A
+    B -- 接受 --> C[链路建立, 记录 connHandle]
+    C --> D[4 ms 后主动请求加密]
+    D --> E{链路已加密?}
+    E -- 否 --> F[CH9329 / BLE 安全命令不可用]
+    E -- 是 --> G{GAPBOND_BOND_COUNT < max_bonds?}
+    G -- 否 --> H[pairMode = NO_PAIRING]
+    G -- 是 --> I[pairMode = WAIT_FOR_REQ]
+    H --> J[已绑定设备用 LTK 重连]
+    I --> K[新设备触发配对]
+    K --> L[PasscodeCB 返回 PIN 或邀请码]
+    L --> M[配对成功, 写入 bond]
+    M --> N[连接中]
+    N --> O[断开连接]
+    O --> P[按当前可见性策略重建广播]
+    P --> A
+```
+
+要点：
+
+1. 链路建立后固件主动请求加密，避免手机在 CCCD 写入时因未加密而收到 ATT 0x0F 后放弃订阅。
+2. 只有加密链路上的 BLE 安全命令才被接受；USB 是始终可用的管理通道。
+3. `NO_PAIRING` 只阻止新的配对请求，已绑定手机用存储的 LTK 重连不受影响。
+
+## 3. 配对配置与 Flash 记录
+
+### 3.1 PIN 与槽位
+
+- 出厂 PIN：`666666`。
+- 可通过 `0x22 0x04` 设置覆盖 PIN，范围 0..999999，必须是 6 位 ASCII 数字。
+- `GetEffectivePin()` 返回覆盖 PIN（若设置）或出厂 PIN。
+- `max_bonds` 可通过 `0x22 0x05` 设置，范围 1..4，仅 USB 允许。
+- `0x22 0x03` 读取当前 bond 数量和配置的槽位数。
+
+### 3.2 Flash 记录布局
+
+单页 `0x0806A000`，一页只保存一条记录，写操作均为人工触发，不做磨损均衡。
+
+| 偏移 | 字段 | 说明 |
+| --- | --- | --- |
+| 0x00 | magic | `0x50454C42`，即 ASCII "BLEP" |
+| 0x04 | record_version | 固定为 1 |
+| 0x05 | max_bonds | 1..4，默认 1 |
+| 0x06 | has_pin_override | 0 或 1 |
+| 0x07 | visibility | 0=始终可见，1=仅已绑定可连 |
+| 0x08 | pin_override | 0..999999，无覆盖时为 0 |
+| 0x0C | sequence | 写序号，每次写递增 |
+| 0x10 | crc | FNV-1a，覆盖除 crc 自身外的全部字节 |
+
+兼容性：`visibility` 占用了原来的 padding 字节，magic/version/字段偏移/CRC 覆盖范围均未改变。旧记录全 0 或新值越界都会回落到默认 `0=始终可见`，因此不需要固件版本迁移。
+
+### 3.3 配对模式刷新
+
+`Peripheral_RefreshPairingMode()` 在开机、配对成功和出厂重置时调用：
+
+```c
+pairMode = (bondCount >= BLE_PairConfig_GetMaxBonds())
+             ? GAPBOND_PAIRING_MODE_NO_PAIRING
+             : GAPBOND_PAIRING_MODE_WAIT_FOR_REQ;
+```
+
+这是分享机制的关键约束：默认 `max_bonds=1` 时，第一台手机配对后立刻进入 `NO_PAIRING`。
+
+## 4. 广播与可见性
+
+### 4.1 广播数据结构
+
+`Peripheral_RebuildAdvertData()` 统一生成广播数据：
+
+- 前 7 字节是 Flags + 16-bit Service UUID。
+- `visibility=0` 时，设备名放在 advData 中；`visibility=1` 且有 bond 时，设备名从 advData 移除，仅保留在 scanRspData。
+- scanRspData 始终包含设备名和连接间隔范围。
+- 传统广播/扫描响应上限 31 字节。20 字节名字占 22 字节，连接间隔占 7 字节，共 29 字节；TX Power Level 这个 AD structure 至少 3 字节，放不下时省略。名字上限保持 20，不做截断。
+
+### 4.2 可见性策略
+
+`Peripheral_ApplyAdvVisibility()` 是唯一的策略执行点，必须在无连接状态下调用。流程固定为：
+
+1. 停广播；
+2. 读取 bond 数和配置；
+3. 设置 `GAPROLE_ADV_FILTER_POLICY`；
+4. 重建 advData / scanRspData；
+5. 开广播。
+
+| visibility | bondCount | 过滤策略 | advData 中的名字 | 效果 |
+| --- | --- | --- | --- | --- |
+| 0（默认） | 任意 | `GAP_FILTER_POLICY_ALL` | 有 | 任何设备可扫描、可连接 |
+| 1 | 0 | `GAP_FILTER_POLICY_ALL` | 有 | 无 bond 时完全开放，便于首次配对 |
+| 1 | >0 | `GAP_FILTER_POLICY_WHITE` | 无 | 只有白名单设备可扫描/连接；白名单手机仍可从 scanRsp 读到名字 |
+
+`GAPBOND_AUTO_SYNC_WL` 会在每次策略刷新时从 bond 记录重建白名单；`GAPBOND_AUTO_SYNC_RL` 同步解析列表，用于识别 iOS/Android 轮换的随机私有地址。
+
+WCH 栈支持的过滤策略：
+
+| 值 | 名称 | 扫描请求 | 连接请求 |
+| --- | --- | --- | --- |
+| 0x00 | `GAP_FILTER_POLICY_ALL` | 任意设备 | 任意设备 |
+| 0x01 | `GAP_FILTER_POLICY_WHITE_SCAN` | 仅白名单 | 任意设备 |
+| 0x02 | `GAP_FILTER_POLICY_WHITE_CON` | 任意设备 | 仅白名单 |
+| 0x03 | `GAP_FILTER_POLICY_WHITE` | 仅白名单 | 仅白名单 |
+
+连接中更改 advData 和过滤策略可能被 ROM 拒绝，因此连接中发生的配置变更只设置 `g_adv_visibility_pending`，等链路断开后再执行。开机、配对成功、断连、出厂重置、改可见性、改名字、切信道、测试模式结束都已收口到这个 helper。
+
+## 5. 连接管理
+
+- `HAL/include/config.h` 中 `PERIPHERAL_MAX_CONNECTION=1`，应用只维护一个 `peripheralConnList`。
+- 所有通知和 CH9329 响应都发往 `peripheralConnList.connHandle`。
+- 非分享窗口下，第二个连接建立时 `Peripheral_LinkEstablished()` 会立即调用 `GAPRole_TerminateLink()` 拒绝新连接。
+- WCH 栈有 `GAPROLE_CONNECTED_ADV` 状态，但“连接中还能广播”不等于“能稳定接第二台”。
+
+曾实测把 `PERIPHERAL_MAX_CONNECTION` 改为 2，编译通过且静态内存几乎不变（链接期 bss 不变，开销在 `BLE_MEMHEAP_SIZE=8192` 的运行时堆里）。但没有解决以下问题，故未采用：
+
+1. 应用层单连接状态需要改成连接表；
+2. 两台同时连上会争抢 HID 上报通道，需要 owner 仲裁；
+3. 白名单和 `NO_PAIRING` 两道闸门仍然存在；
+4. 3 连接下运行时堆是否够用必须上板验证。
+
+## 6. CH9329 安全命令 `0x22`
+
+| 子命令 | 功能 | 请求载荷 | 应答 | 权限 |
+| --- | --- | --- | --- | --- |
+| `0x01` | 打开配对窗口（已废弃） | — | `E2` | — |
+| `0x02` | 出厂重置安全参数 | 无 | status，随后重启 | USB 或加密 BLE |
+| `0x03` | 读取 bond 状态 | 无 | status, count, max_bonds | USB / BLE |
+| `0x04` | 设置配对 PIN | 6 字节 ASCII | status | USB 或加密 BLE |
+| `0x05` | 设置 bond 上限 | 1 字节 1..4 | status | 仅 USB |
+| `0x06` | 读取 bond 上限 | 无 | status, max_bonds | USB / BLE |
+| `0x07` | 读取有效 PIN | 无 | status + 6 字节 ASCII | USB 或加密 BLE |
+| `0x08` | 设置配对后可见性 | 1 字节 0/1 | status | 仅 USB |
+| `0x09` | 读取配对后可见性 | 无 | status, visibility | USB / BLE |
+| `0x0A` | 生成一次性邀请码 | 2 字节 TTL（30..600 s） | status + 6 字节 ASCII + TTL | USB 或加密 BLE |
+| `0x0B` | 取消邀请码 | 无 | status | USB 或加密 BLE |
+| `0x0C` | 查询邀请码状态 | 无 | status, active, TTL 余量 | USB 或加密 BLE |
+
+消歧规则：`0x22` 也用于 BLE-Eth ECM IP 命令，其载荷形状为 1/9/13/21 字节。上述新子命令的请求长度为 1、2 或 3 字节，不与已知形状冲突。
+
+## 7. 设备分享机制
+
+### 7.1 当前已实现：一次性邀请码 + 分享窗口
+
+`0x22 0x0A` 生成一个 RAM 中的 6 位随机码，TTL 钳位在 30..600 秒。有效期内的行为：
+
+- `Peripheral_PasscodeCB()` 一律返回邀请码，而不是固定 PIN；
+- `Peripheral_TryShareAdvertising()` 尝试在已有链路上重新打开广播，使另一台手机可以扫描；
+- `Peripheral_LinkEstablished()` 在分享窗口内让新连接接管：先采用新 handle，再终止旧链路；
+- 配对成功后 `Peripheral_PairStateCB()` 消费邀请码；`0x0B`、TTL 到期、出厂重置也会清除；
+- `0x22 0x0C` 可查询邀请码是否仍有效及剩余秒数。
+
+**实际问题是：这套机制在当前配置下基本走不通。** 三个闸门同时存在：
+
+1. `PERIPHERAL_MAX_CONNECTION=1`，旧机不断开时新机在链路层就没有连接槽位，`LinkEstablished()` 里的接管分支基本走不到；
+2. 默认 `max_bonds=1`，第一台手机配对后 `pairMode=NO_PAIRING`，新机根本不会进入配对流程，邀请码没有被使用的机会；
+3. 若开启 `visibility=1`，`GAP_FILTER_POLICY_WHITE` 会拒绝新机的扫描和连接请求，advData 里也没有名字。
+
+### 7.2 已确定方案：自动交接 + 换绑（待实施）
+
+用户已确认的语义：生成邀请码等于交出控制权。流程如下：
+
+```mermaid
+sequenceDiagram
+    participant Host as USB/旧机
+    participant FW as 固件
+    participant Old as 旧手机
+    participant New as 新手机
+
+    Host->>FW: 0x22 0x0A + TTL
+    FW->>FW: 生成邀请码, 擦除全部 bond
+    FW->>FW: pairMode = WAIT_FOR_REQ, 可见性 = ALL + 全名
+    FW-->>Host: status + 邀请码 + TTL
+    Note over FW: 延迟约 400 ms, 保证回包先发出
+    FW->>Old: 断开链路
+    New->>FW: 扫描并连接
+    FW->>New: 要求配对, PasscodeCB 返回邀请码
+    New->>FW: 提交邀请码
+    FW->>FW: 配对成功, 消费邀请码, 应用配置的可见性
+    FW->>New: 正常控制链路
+```
+
+实施要点：
+
+1. `0x0A` 先回包，再擦除全部 bond；`bondCount=0` 会让既有逻辑自然回到 `WAIT_FOR_REQ` + `ALL` 策略 + advData 带全名。
+2. 保留 `g_shareOpen` 标志作为防御：邀请有效期内强制 `restricted=0` 和 `WAIT_FOR_REQ`，防止边界情况重新锁死。
+3. 使用新的 `SBP_SHARE_DISCONNECT_EVT` 在约 400 ms 后执行 `GAPRole_TerminateLink()`，不复位系统。
+4. 邀请有效期内 `PasscodeCB` 始终返回邀请码，旧机无法用固定 PIN 抢占窗口。
+5. `0x0B` 或 TTL 到期只清除邀请码和 `g_shareOpen`，**不恢复旧 bond**。
+6. 新机 `BONDED` 成功后才清除邀请码并刷新可见性；连接中的刷新照旧延后到断连执行。
+7. 现有 takeover 分支保留作竞态兜底，但不再提前清除邀请码。
+
+取舍说明：
+
+- 换绑不可逆：邀请码一旦生成，旧 bond 即被擦除；若新机始终不出现，`0x0B` 只能关闭窗口，不能恢复旧 bond。
+- 延迟 400 ms 是经验值；若 BLE 通知有积压，需调到 800 ms。
+- `GAPBOND_ERASE_ALLBONDS` 是否异步需要上板确认，必须确保 `GAPBOND_BOND_COUNT` 读到 0 后再应用可见性策略。
+
+## 8. 故障排查
+
+| 现象 | 最可能原因 | 检查方式 |
+| --- | --- | --- |
+| 手机完全扫不到设备 | 广播未开启；或 `visibility=1` 且已有 bond 时 advData 隐藏了名字 | `0x22 0x09` 读可见性；用 nRF Connect 看是否有 FFF0 UUID |
+| 能扫到但连接被拒 | `GAP_FILTER_POLICY_WHITE` 且设备不在白名单 | 关闭可见性限制或生成邀请码 |
+| 连上但无法配对 | `pairMode=NO_PAIRING`（bond 槽位已满） | `0x22 0x03` 看 bond 数；临时把 `max_bonds` 调大 |
+| 配对码错误 | 邀请码已过期或已被消费；或固定 PIN 被改过 | `0x22 0x0C` 查邀请码；`0x22 0x07` 读有效 PIN |
+| 分享时新机始终连不上 | 旧机仍占用唯一连接槽位；或白名单/配对闸门未放开 | 按 7.2 的自动交接流程实施 |
+| 改名或切信道后名字策略失效 | 绕过统一广播刷新函数 | 确认所有路径都调用 `Peripheral_RefreshAdvVisibility()` |
+
+LED 状态约定：0=未初始化，1=广播，2=已连接，3=断开，4=错误，5=配对成功瞬间，6=配对失败瞬间。
+
+## 9. 测试矩阵
+
+| 编号 | 场景 | 预期 |
+| --- | --- | --- |
+| T1 | 未配对时任何手机可扫描、可配对 | 默认 PIN 666666 可用 |
+| T2 | `visibility=1`，bond 已存在，已绑定手机重连 | 自动重连成功 |
+| T3 | `visibility=1`，bond 已存在，陌生手机扫描 | advData 无名字；白名单策略生效 |
+| T4 | `0x22 0x05` 把上限设为 4 | 第四台之后才拒绝新配对 |
+| T5 | `0x22 0x04` 设置 PIN 后掉电重启 | 新 PIN 生效 |
+| T6 | `0x22 0x08` 设置可见性后改名 | 名字策略仍生效，不泄漏到 advData |
+| T7 | `0x22 0x0A` 生成邀请码，旧机在线 | 回包先返回，旧机随后自动断开 |
+| T8 | 新机在 TTL 内用邀请码配对 | 配对成功，旧 bond 已清除 |
+| T9 | 新机输错码后重试 | TTL 内仍可用同一邀请码 |
+| T10 | `0x0B` 或 TTL 到期 | 邀请码失效，设备无 bond 且开放 |
+| T11 | `visibility=1`，新机配对后断开 | 白名单 + 隐藏名字恢复，第三台被拒 |
+| T12 | 出厂重置 | bond、PIN 覆盖、槽位、可见性、邀请码全部回默认 |
+
+## 10. 参考
+
+- `docs/ble-pairing-design.md`：设计决策与原始测试矩阵
+- `docs/ch9329-communication-protocol.md`：命令协议与字节格式
+- `docs/pairing_code_guide.md`：配对码使用指南
+- `docs/ble-pairing-security-user-guide.md`：面向用户的操作指南

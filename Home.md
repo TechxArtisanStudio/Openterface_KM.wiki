@@ -6,7 +6,7 @@ User-facing documentation for Openterface KVM devices.
 
 - [BLE Pairing Code Security](BLE-Pairing-Code-Security)
 - [Sharing & Invite Codes](One-Time-Invite-Code) — let another phone pair with
-  an one-time invite code or the fixed PIN, and share the KVM between phones.
+  a one-time invite code or the fixed PIN, and share the KVM between phones.
 - [Customizing the Pairing Code and Device Name](Customizing-Pairing-Code-and-Device-Name)
   — change your Bluetooth PIN or rename your KVM.
 

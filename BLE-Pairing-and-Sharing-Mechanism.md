@@ -131,6 +131,8 @@ WCH 栈支持的过滤策略：
 
 连接中更改 advData 和过滤策略可能被 ROM 拒绝，因此连接中发生的配置变更只设置 `g_adv_visibility_pending`，等链路断开后再执行。开机、配对成功、断连、出厂重置、改可见性、改名字、切信道、测试模式结束都已收口到这个 helper。
 
+**重启广播必须延迟执行**：角色层停止广播是异步的，`GAP_END_DISCOVERABLE_DONE_EVENT` 会在收尾时把使能位清零（`AdvertOffTime == 0` 时角色层强制 `gapRole_AdvEnabled = FALSE`）。如果在同一次调用里同步做“停→改参数→开”，随该事件到达的清零动作会覆盖刚刚置位的使能位，设备停在 WAITING 状态、不再广播。因此 `Peripheral_ApplyAdvVisibility()` 现在只做停止和参数设置，真正的重启通过 `SBP_ADV_RESTART_EVT` 延迟约 200 ms 执行；期间若建立了新链路则跳过本次重启，由该链路的断开路径重新应用策略。
+
 ## 5. 连接管理
 
 - `HAL/include/config.h` 中 `PERIPHERAL_MAX_CONNECTION=1`，应用只维护一个 `peripheralConnList`。
@@ -232,6 +234,7 @@ sequenceDiagram
 | 配对码错误 | 邀请码已过期或已被消费；或固定 PIN 被改过 | `0x22 0x0C` 查邀请码；`0x22 0x07` 读有效 PIN |
 | 分享时新机始终连不上 | 旧机仍占用唯一连接槽位；或白名单/配对闸门未放开 | 按 7.2 的自动交接流程实施 |
 | 改名或切信道后名字策略失效 | 绕过统一广播刷新函数 | 确认所有路径都调用 `Peripheral_RefreshAdvVisibility()` |
+| 断开后设备彻底不再广播 | 停止广播与重启广播之间被 `GAP_END_DISCOVERABLE_DONE_EVENT` 清掉了使能位（已在 2026-12-02 修复：重启延迟到 `SBP_ADV_RESTART_EVT`） | 升级固件；复现时观察 LED 是否停在断开色 |
 
 LED 状态约定：0=未初始化，1=广播，2=已连接，3=断开，4=错误，5=配对成功瞬间，6=配对失败瞬间。
 

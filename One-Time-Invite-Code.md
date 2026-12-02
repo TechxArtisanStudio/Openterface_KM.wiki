@@ -18,6 +18,7 @@ tools are needed for the normal sharing flow.
 | Uses | Once | Consumed as soon as the new phone pairs successfully |
 | Stored on device | No | Held in memory only; a power cycle removes it |
 | Permanent PIN | Unchanged | The invite code temporarily replaces it during sharing |
+| Effect on your pairing | Removed | Issuing a code erases every bond; your phone must pair again to take the device back |
 | Phones needed | Two (or one, for testing) | See section 5 for the one-phone test |
 
 ## 1. The problem it solves
@@ -34,32 +35,30 @@ normally; **your permanent PIN is never revealed**.
 
 ## 2. What actually happens
 
-Three things happen together when you issue an invite:
+Issuing an invite is a **handover**: you are giving the device away. Three
+things happen together:
 
 1. **A temporary code is generated.** The KVM keeps it in memory with a
    countdown timer. When the timer runs out, the code is gone.
-2. **A "share window" opens.** While the code is valid, the KVM tries to keep
-   advertising even though it is already connected, so the other phone can find
-   it. This is a best-effort feature of the Bluetooth chip — see section 6.
-3. **The next connection takes over.** Normally a second phone is rejected
-   immediately. During the share window, the incoming phone is accepted and the
-   previous phone is disconnected instead. The handover is complete once the
-   new phone pairs.
+2. **Your pairing is erased.** Every stored bond is removed, so the previous
+   phone can no longer reconnect as an owner. The permanent PIN is untouched.
+3. **Your connection is dropped.** About 0.4 seconds after the code is issued,
+   the KVM disconnects the current phone and starts advertising openly, so the
+   other phone can find it immediately. No manual "forget" is needed.
 
-The invite code is used **only for that one pairing**. After success it is
-discarded, and the share window closes. The new phone is now the owner and can
-share the device onward in the same way.
+The other phone connects and enters the code in the standard iOS or Android
+pairing dialog. A successful pairing consumes the code; the new phone is now
+the sole owner and can share the device onward in the same way.
 
 ## 3. Before you start
 
-Check these three things first. Missing any one of them is the most common
-reason sharing fails.
-
 | Requirement | Why it matters | How to check |
 | --- | --- | --- |
-| Firmware with invite support | Older firmware rejects the invite commands | The companion app shows "This firmware does not support invite codes yet" |
-| Pairing limit of at least 2 | With the default limit of 1, a second phone cannot pair because the slot is full | In the app's Pairing & Security panel, look for "Paired phones: 1 of 2" or higher. Setting the limit is an advanced USB-only option; see Appendix A |
-| Visibility set to `Always` | In `Bonded` mode a whitelist blocks new phones, so the invited phone cannot connect even with the right code | Check the visibility setting in the app; `Always` is the factory default |
+| Firmware with invite + handover support | Older firmware only re-opened advertising on the live link, which other phones could not use | The companion app shows "This firmware does not support invite codes yet"; on current firmware the KVM disconnects you right after issuing |
+
+Visibility and pairing-limit settings do not need to be changed: the handover
+forces the device open while the code is valid, regardless of the `Bonded`
+visibility or pairing limit you configured.
 
 ## 4. Sharing, step by step
 
@@ -71,20 +70,20 @@ reason sharing fails.
    channel works, because it is just a six-digit number. It is not a password
    that protects a account; it only works for a few minutes and only once.
 4. On the other phone, open Bluetooth settings and select the KVM (default name
-   `KeyMod`). The KVM should appear while the share window is open.
+   `KeyMod`). It appears normally once the KVM has dropped the old connection.
 5. When the pairing dialog asks for a PIN, enter the **invite code**, not your
    permanent PIN.
-6. Pairing succeeds. The previous phone is disconnected, and the code is now
-   invalid. If the other person tries the same code again, pairing fails.
+6. Pairing succeeds. The code is now invalid. If the other person tries the
+   same code again, pairing fails.
 
 **Order matters.** Issue the code while the current phone is still connected.
 The issue command is only accepted over an encrypted Bluetooth link or USB, so
 you cannot issue a code after disconnecting.
 
-If the other phone cannot find the KVM while it is connected, issue the code
-first, then use the old handover as a fallback: on the current phone go to
-iOS Settings → Bluetooth → forget this device, and ask the other phone to scan
-again. The invite code stays valid during this step.
+If the other phone still cannot find the KVM, wait a second or two: the KVM
+drops the old connection about 0.4 seconds after the code is issued, and it
+advertises openly from that moment. Also confirm the invite has not expired
+(section 6).
 
 ## 5. Testing with a single phone
 
@@ -92,7 +91,9 @@ You do not need a second phone to verify the feature. The same phone can play
 both roles in sequence:
 
 1. Connect the phone to the KVM and issue an invite code. Note the six digits.
-2. In iOS Settings → Bluetooth, forget the KVM. The app disconnects.
+   The KVM disconnects you and erases your pairing.
+2. In iOS Settings → Bluetooth, forget the KVM (your phone still holds the old
+   pairing even though the KVM no longer does).
 3. In the app, scan and connect again. When iOS asks for the PIN, enter the
    invite code. Success proves the code works.
 4. To confirm it is single-use, forget the device again and try pairing with
@@ -101,33 +102,31 @@ both roles in sequence:
 
 ## 6. What the timer does and does not do
 
-The countdown controls **the code and the share window**, not the Bluetooth
-connection itself.
+The countdown controls **the code**, not the Bluetooth connection.
 
 | Event | Result |
 | --- | --- |
-| Timer expires while a phone is connected | That phone **stays connected**. Only the invite code and the share advertising stop. |
-| Timer expires before the other phone connects | The other phone can no longer find the KVM through the share window. Issue a new code. |
-| Timer expires after the other phone connects but before it pairs | The connection stays up, but the code is invalid, so pairing falls back to the permanent PIN. Disconnect, issue a new code, and retry. |
+| Timer expires before the other phone pairs | The code is gone. The KVM has no stored pairings and keeps advertising openly; any phone can pair with the permanent PIN. Issue a new code if you want a controlled handover. |
+| Timer expires after the other phone connects but before it pairs | The link stays up, but the code is invalid, so pairing falls back to the permanent PIN. Disconnect, issue a new code, and retry. |
 | Other phone pairs successfully | Code is consumed immediately; timer no longer matters. |
-| KVM is power-cycled or factory reset | Code is removed from memory. Pairings remain unless a factory reset was performed. |
+| KVM is power-cycled | Code is removed from memory; the erased pairings stay erased. |
+| Factory reset | Code is removed and every pairing is erased. |
 
-In short, the timer is **not a lease on the connection**. Disconnecting is
-handled by separate logic and is not triggered by expiry.
+In short, the timer is **not a lease on the connection**. The handover
+disconnect happens when the code is issued, not when it expires.
 
 ## 7. Limits and good-to-know
 
 - **This is a handover, not shared control.** While the invited phone is
   connected, the previous phone is offline. Two people cannot control the same
   computer at the same time.
+- **Issuing a code erases your pairing.** To take the device back you must pair
+  again — with the permanent PIN, or with a new invite code issued by the other
+  phone. Cancelling the invite or letting it expire does **not** restore your
+  bond.
 - **Keep the code private for its lifetime.** Anyone who sees it within the
   time limit can pair before the intended recipient, because the first
   successful pairing consumes it.
-- **Connected advertising is best-effort.** The Bluetooth stack may refuse to
-  advertise while connected. If that happens, the KVM signals it with an error
-  LED pattern, and the fallback in section 4 still works.
-- **`Bonded` visibility is not compatible with sharing.** A whitelist cannot be
-  changed while a link is active, so an unknown phone is blocked. Use `Always`.
 - **iOS does not let an app fill in the system pairing dialog.** The invite code
   must be typed manually by the person receiving it. Sharing it via AirDrop
   sends the number, not the pairing itself.
@@ -148,13 +147,14 @@ If they enter the permanent PIN instead, that also works — but that defeats th
 purpose of not revealing it.
 
 **Why can't the other phone see the KVM at all?**
-Try the fallback in section 4: issue the code, forget the device on the current
-phone, and scan again. Also confirm visibility is `Always` and the pairing
-limit allows another phone.
+Confirm the firmware supports the handover (the KVM should disconnect you right
+after the code is issued) and that the invite has not expired — check the
+status with the USB command in Appendix A. If the KVM never disconnects you,
+the firmware is the old share-window build; update it.
 
 **How do I cancel a share before it expires?**
 Tap **Cancel invite** in the app, or use the USB command in Appendix A. This
-invalidates the code immediately and closes the share window.
+invalidates the code immediately. It does **not** restore your erased pairing.
 
 ## Appendix A: Advanced USB commands (integrators)
 

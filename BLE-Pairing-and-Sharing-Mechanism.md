@@ -248,21 +248,27 @@ app-supplied 10..60 s):
    block is ROM-only (reserved memory region, no link-layer register
    documentation), so there is no way around the role layer.
 3. With no link, advertising refreshes immediately — forced open (full name +
-   `GAP_FILTER_POLICY_ALL` + connectable) while the window is open.
-4. **The previous owner's reconnects are refused during the window:**
+   `GAP_FILTER_POLICY_ALL` + connectable) and at the spec-minimum 20 ms
+   advertising cadence (`HANDOVER_ADV_INTERVAL`; the normal policy runs at
+   50 ms) so phones find the device in one or two scan sweeps. A unified
+   `Peripheral_CloseHandoverWindow()` restores the cadence and pairing mode.
+4. **The last 3 seconds of the window fast-blink the LED** (`SBP_WINDOW_WARN_EVT`):
+   blue on the RGB ring, rapid blink on KeyMod's PWM LED, so both people see
+   the deadline approaching.
+5. **The previous owner's reconnects are refused during the window:**
    `LinkEstablished()` recognises the peer from the cached owner address and
    disconnects it immediately — the only reliable rejection the ROM offers,
    with no timing dependency. Any other peer (the invited phone) is accepted.
-5. **Window expiry** (checked by the periodic task, which stays armed while
+6. **Window expiry** (checked by the periodic task, which stays armed while
    idle during the window): the window closes and the normal visibility
    policy resumes. The old phone's app auto-reconnects and everything is back
    to normal. The invite survives until its TTL, so the window can be opened
    again with `0x0D`.
-6. **The invited phone pairs successfully** (`BONDED`): the invite is
+7. **The invited phone pairs successfully** (`BONDED`): the invite is
    consumed and the window closes immediately — the owner's reconnect is no
    longer refused, and both phones now sit on the two slots in shared-control
    mode.
-7. **Cancel** (`0x0B`): clears the invite, closes the window and revokes a
+8. **Cancel** (`0x0B`: clears the invite, closes the window and revokes a
    scheduled disconnect. Note that once the window has dropped the old link,
    BLE can no longer deliver `0x0B` — cancellation then requires USB or
    simply waiting out the window.
@@ -272,6 +278,10 @@ bound for letting the response leave. Everything else is event-driven
 (connect, pairing complete, window expiry); phone speed changes *when* events
 happen, never *whether* the mechanism works. The owner can never be locked
 out for long: the window is ≤60 s, user-triggered, and self-restoring.
+
+Time base: the TMOS system clock counts 0.625 ms ticks (1600/s). Window and
+invite TTL conversions go through `TMOS_TICKS_PER_SEC` — an earlier `×1000`
+unit bug made a 30 s window last only 18.75 s, fixed 2026-12-03.
 
 ### 7.4 Sequence
 

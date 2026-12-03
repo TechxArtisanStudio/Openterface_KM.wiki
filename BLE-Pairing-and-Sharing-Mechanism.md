@@ -1,98 +1,101 @@
-# BLE Pairing, Visibility and Sharing Mechanism
+# BLE Pairing, Visibility and Device Sharing Mechanism
 
-This page documents how the KeyMod firmware handles BLE pairing, bond
-management, advertising visibility, the one-time invite code and multi-phone
-sharing. It reflects the code state as of 2026-12-02.
+This document describes the complete mechanism of BLE pairing, bond
+management, advertising visibility, one-time invite codes and multi-phone
+sharing (the handover window) in the Openterface KM firmware. It reflects the
+code state as of 2026-12-03 and is kept in sync with the implementation.
 
-## 1. Terms and scope
+## 1. Terms and Scope
 
 | Term | Meaning |
 | --- | --- |
-| Central | The device that initiates the connection — usually a phone or PC |
-| Peripheral | This firmware's BLE role, the KVM controller |
-| Bond | The long-term keys (LTK/IRK …) saved to flash after successful pairing |
-| max_bonds | Configured bond-slot limit, range 1..4, default **2** |
+| Central | The device that initiates a connection, usually a phone or PC |
+| Peripheral | The BLE slave running this firmware, i.e. the KVM controller |
+| bond | Long-term key record (LTK/IRK etc.) saved in NV/Flash after successful pairing |
+| max_bonds | Maximum number of stored bonds, range 1..4, default 2 |
 | White list | Link-layer filter table; only listed addresses may scan/connect, depending on the filter policy |
-| Resolving list | Stores peer IRKs so rotating private addresses (iOS/Android RPA) can be recognised |
-| advData | Advertising payload, visible to passive scanning |
-| scanRspData | Scan response payload, returned only after an active scan request |
-| Connection slots | Simultaneous peripheral links supported by the stack: currently **2** |
-| Handover window | Short open-advertising period (10..60 s) opened by `0x22 0x0D` — or automatically by issuing an invite code — during which a second phone can join |
+| Resolving list | Stores peer IRKs to recognise rotating random private addresses |
+| advData | Advertising packet data, visible to passive scanners |
+| scanRspData | Scan response data, only returned to active scan requests |
+| Connection slots | Peripheral connections the stack can maintain at once; currently 2 (primary + shared-control link) |
+| Handover window | A short advertising window (10..60 s) opened by `0x22 0x0D` for the second phone to join |
 
-Key source locations:
+Key code locations:
 
-- `APP/ble_pair_config.c/.h` — flash-persisted pairing configuration
-- `APP/peripheral.c` — GAP role, advertising policy, pairing callbacks, CH9329 security commands
-- `APP/include/peripheral.h` — TMOS event definitions
-- `HAL/include/config.h` — `PERIPHERAL_MAX_CONNECTION` build setting
+- `APP/ble_pair_config.c/.h`: pairing configuration persisted in Flash
+- `APP/peripheral.c`: GAP role, advertising policy, pairing callbacks, CH9329 security commands
+- `APP/include/peripheral.h`: TMOS event definitions
+- `HAL/include/config.h`: compile-time `PERIPHERAL_MAX_CONNECTION`
 
-## 2. Overall state machine
+## 2. Overall State Machine
 
 ```mermaid
 flowchart TD
     A[Boot / advertising] --> B{Central connects}
-    B -- rejected --> A
+    B -- refused --> A
     B -- accepted --> C[Link established, connHandle recorded]
-    C --> D[Security request after 4 ms]
-    D --> E{bondCount < max_bonds?}
-    E -- no --> H[pairMode = NO_PAIRING; bonded phones reconnect with stored LTK]
-    E -- yes --> I[pairMode = WAIT_FOR_REQ]
+    C --> D[Firmware requests encryption ~50 ms after link]
+    D --> E{Link encrypted?}
+    E -- no --> F[CH9329 / BLE security commands unavailable]
+    E -- yes --> G{GAPBOND_BOND_COUNT < max_bonds?}
+    G -- no --> H[pairMode = NO_PAIRING]
+    G -- yes --> I[pairMode = WAIT_FOR_REQ]
+    H --> J[Bonded device reconnects with stored LTK]
     I --> K[New device triggers pairing]
-    K --> L[PasscodeCB returns invite code or fixed PIN]
-    L --> M[Pairing succeeds, bond written]
+    K --> L[PasscodeCB returns PIN or invite code]
+    L --> M[Pairing succeeds, bond saved]
     M --> N[Connected]
     N --> O[Disconnected]
     O --> P[Advertising rebuilt per visibility policy]
     P --> A
 ```
 
-Notes:
+Key points:
 
-1. The firmware requests encryption immediately after the link is created; a
-   bonded phone encrypts within one connection event, an unpaired phone gets
-   its PIN prompt right away.
-2. CH9329 security commands over BLE are only accepted on an encrypted link;
-   USB is always available as the management path.
-3. `NO_PAIRING` only blocks *new* pairing requests. Already bonded phones
-   reconnect with their stored LTK and are never affected.
+1. The firmware requests encryption itself right after the link is up, so the
+   phone never hits ATT 0x0F on its first CCCD write and silently gives up
+   subscribing (iOS drops the pending write and does not retry).
+2. BLE security commands are only accepted on an encrypted link; USB is the
+   always-available management channel.
+3. `NO_PAIRING` only blocks new pairing requests; already-bonded phones
+   reconnect with their stored LTK unaffected.
 
-## 3. Pairing configuration and flash record
+## 3. Pairing Configuration and Flash Record
 
-### 3.1 PIN and slots
+### 3.1 PIN and Slots
 
 - Factory PIN: `666666`.
-- `0x22 0x04` sets an override PIN, 0..999999, exactly six ASCII digits.
-- `GetEffectivePin()` returns the override if set, otherwise the factory PIN.
-- `max_bonds` is set with `0x22 0x05` (USB only), range 1..4; **default 2**,
-  matching `PERIPHERAL_MAX_CONNECTION=2` so two phones can share the device
-  without any configuration.
-- `0x22 0x03` reports the current bond count and slot limit.
+- An override PIN can be set via `0x22 0x04`, range 0..999999, must be 6 ASCII digits.
+- `GetEffectivePin()` returns the override PIN (if set) or the factory PIN.
+- `max_bonds` can be set via `0x22 0x05`, range 1..4, USB only; **default 2**,
+  matching `PERIPHERAL_MAX_CONNECTION=2` — two phones can each bond and share control.
+- `0x22 0x03` reads the current bond count and configured slot count.
 
-### 3.2 Flash record layout
+### 3.2 Flash Record Layout
 
-One 4 KB page at `0x0806A000`, one record per page; writes are
-operator-triggered, so there is no wear levelling.
+A single page at `0x0806A000` holds one record; writes are manual, no wear
+levelling.
 
-| Offset | Field | Notes |
+| Offset | Field | Description |
 | --- | --- | --- |
-| 0x00 | magic | `0x50454C42`, ASCII `BLEP` |
-| 0x04 | record_version | fixed 1 |
+| 0x00 | magic | `0x50454C42`, ASCII "BLEP" |
+| 0x04 | record_version | Fixed at 1 |
 | 0x05 | max_bonds | 1..4, default 2 |
 | 0x06 | has_pin_override | 0 or 1 |
-| 0x07 | visibility | 0 = always visible, 1 = bonded devices only |
+| 0x07 | visibility | 0 = always visible, 1 = bonded-only |
 | 0x08 | pin_override | 0..999999, 0 when no override |
-| 0x0C | sequence | incremented on every write |
-| 0x10 | crc | FNV-1a over all bytes except the CRC itself |
+| 0x0C | sequence | Write counter, incremented on every write |
+| 0x10 | crc | FNV-1a over all bytes except the crc itself |
 
-Compatibility: the visibility byte occupies what used to be padding. Magic,
-version, offsets and CRC coverage are unchanged, so older firmware can read
-records written by this build, and blank/corrupt pages fall back to factory
-defaults without any migration step.
+Compatibility: `visibility` reuses what used to be a padding byte; magic,
+version, field offsets and CRC coverage are unchanged. An all-zero legacy
+record or an out-of-range value falls back to the default `0 = always
+visible`, so no firmware migration step is needed.
 
-### 3.3 Pairing-mode refresh
+### 3.3 Pairing Mode Refresh
 
-`Peripheral_RefreshPairingMode()` runs at boot, after a successful pairing
-and on factory reset:
+`Peripheral_RefreshPairingMode()` runs at boot, after pairing success and on
+factory reset:
 
 ```c
 pairMode = (bondCount >= BLE_PairConfig_GetMaxBonds())
@@ -100,188 +103,207 @@ pairMode = (bondCount >= BLE_PairConfig_GetMaxBonds())
              : GAPBOND_PAIRING_MODE_WAIT_FOR_REQ;
 ```
 
-Pairing is accepted exactly while a bond slot is free. With the default two
-slots, the first two phones can both pair; from the third on, the limit must
-be raised first (`0x22 0x05`) or an old device removed.
+This is the key constraint of the sharing mechanism: with the default
+`max_bonds=2`, the first two phones pair normally; from the third phone on,
+the limit must be raised via `0x22 0x05` or an older device removed first.
 
-## 4. Advertising and visibility
+## 4. Advertising and Visibility
 
-### 4.1 Advertising data
+### 4.1 Advertising Data Structure
 
-`Peripheral_RebuildAdvertData()` builds both payloads from the current name:
+`Peripheral_RebuildAdvertData()` builds the advertising data in one place:
 
-- The first 7 bytes are Flags + 16-bit service UUID.
-- With `visibility=0` the device name is included in advData; with
-  `visibility=1` and at least one bond the name is removed from advData and
-  kept only in scanRspData (whitelisted phones still see it).
-- scanRspData always carries the name and the connection-interval range.
-- Legacy advertising/scan-response is capped at 31 bytes. A 20-byte name uses
-  22 bytes and the interval range 7 — the optional TX-power structure no
-  longer fits, so it is dropped instead of truncating the name. The name
-  limit stays at 20.
+- The first 7 bytes are Flags + 16-bit Service UUID.
+- With `visibility=0`, the device name is included in advData; with
+  `visibility=1` and at least one bond, the name is removed from advData and
+  kept only in scanRspData.
+- scanRspData always carries the device name and the connection interval range.
+- Legacy advertising / scan response is capped at 31 bytes. A 20-byte name
+  takes 22, the connection-interval field 7, together 29; the optional TX
+  Power Level AD structure needs 3 more and is dropped when it does not fit.
+  The name cap stays at 20 bytes, never truncated.
 
-### 4.2 Visibility policy
+### 4.2 Visibility Policy
 
 `Peripheral_ApplyAdvVisibility()` is the single policy enforcement point and
-must run with no active connection. Fixed sequence:
+must be called with no active connection. The sequence is fixed:
 
 1. Stop advertising;
-2. read bond count and configuration;
-3. set `GAPROLE_ADV_FILTER_POLICY`;
-4. rebuild advData / scanRspData;
-5. restart advertising (deferred — see below).
+2. Read bond count and configuration;
+3. Set `GAPROLE_ADV_FILTER_POLICY`;
+4. Rebuild advData / scanRspData;
+5. Start advertising.
 
 | visibility | bondCount | Filter policy | Name in advData | Effect |
 | --- | --- | --- | --- | --- |
-| 0 (default) | any | `GAP_FILTER_POLICY_ALL` | yes | Anyone may scan and connect |
-| 1 | 0 | `GAP_FILTER_POLICY_ALL` | yes | Fully open until the first bond exists |
-| 1 | >0 | `GAP_FILTER_POLICY_WHITE` | no | Only whitelisted devices may scan/connect |
-
-A live invite or an open handover window always forces the open policy: the
-invited phone is not bonded yet, so a whitelist would block its scan and
-connection requests.
+| 0 (default) | any | `GAP_FILTER_POLICY_ALL` | yes | Any device can scan and connect |
+| 1 | 0 | `GAP_FILTER_POLICY_ALL` | yes | Fully open until the first bond exists, so first pairing works |
+| 1 | >0 | `GAP_FILTER_POLICY_WHITE` | no | Only white-listed devices may scan/connect; bonded phones still read the name from scanRsp |
 
 `GAPBOND_AUTO_SYNC_WL` rebuilds the white list from the bond records on every
-policy refresh; `GAPBOND_AUTO_SYNC_RL` keeps the resolving list in sync so
-rotating private addresses still match.
+policy refresh; `GAPBOND_AUTO_SYNC_RL` keeps the resolving list in sync to
+recognise rotating random private addresses from iOS/Android.
 
-**Restarting advertising must be deferred.** Stopping is asynchronous in the
-role layer: `GAP_END_DISCOVERABLE_DONE_EVENT` clears the enable bit when
-`AdvertOffTime == 0`. A synchronous stop→set→start would have that event
-arrive afterwards and wipe the enable bit, leaving the device permanently
-silent. The restart therefore runs ~200 ms later via `SBP_ADV_RESTART_EVT`;
-if a link came up meanwhile the restart is skipped and the disconnect path
-re-applies the policy.
+Filter policies supported by the WCH stack:
 
-## 5. Connection management
+| Value | Name | Scan requests | Connection requests |
+| --- | --- | --- | --- |
+| 0x00 | `GAP_FILTER_POLICY_ALL` | any device | any device |
+| 0x01 | `GAP_FILTER_POLICY_WHITE_SCAN` | white list only | any device |
+| 0x02 | `GAP_FILTER_POLICY_WHITE_CON` | any device | white list only |
+| 0x03 | `GAP_FILTER_POLICY_WHITE` | white list only | white list only |
 
-- `PERIPHERAL_MAX_CONNECTION=2` (`HAL/include/config.h`), with
+The ROM may reject advData and filter-policy updates while connected, so
+configuration changes made during a connection only set
+`g_adv_visibility_pending` and are applied when the link drops. Boot, pairing
+success, disconnect, factory reset, visibility change, rename, channel switch
+and test-mode exit all funnel through this helper.
+
+**Restarting advertising must be deferred**: stopping is asynchronous in the
+role layer, and `GAP_END_DISCOVERABLE_DONE_EVENT` clears the enable flag on
+its way out (with `AdvertOffTime == 0` the role forces
+`gapRole_AdvEnabled = FALSE`). A synchronous stop-then-start in one call gets
+its enable bit wiped by that event, leaving the device stuck in WAITING and
+silent forever. Therefore `Peripheral_ApplyAdvVisibility()` only stops and
+sets parameters; the restart runs ~200 ms later via `SBP_ADV_RESTART_EVT`. If
+a new link is established in between, the restart is skipped and the policy is
+re-applied from that link's disconnect path.
+
+## 5. Connection Management
+
+- `PERIPHERAL_MAX_CONNECTION=2` in `HAL/include/config.h`, with
   `BLE_MEMHEAP_SIZE=10240` (build/makefile).
-- The app tracks two links: the **primary** (`peripheralConnList`, owning the
-  BLE-Eth tunnel, parameter updates, RSSI polling and MTU state) and the
-  **shared-control peer** (`g_second_conn_handle`, handle only).
-- USB→BLE serial notifications go to **both** links: the primary send drives
-  the retry path, the shared-control copy is best-effort. The BLE-Eth tunnel
-  itself uses only the primary link.
-- When the primary link dies and the shared-control peer survives, the peer
-  is **promoted**: it becomes primary, MTU/parameter caches reset, and the
-  dead tunnel state is dropped (`BLE_Eth_OnLinkLost()`).
-- A third simultaneous connection (slots full) is terminated immediately.
+- The application tracks two links: the primary (`peripheralConnList`, owning
+  the BLE-Eth tunnel, param update, RSSI and MTU state) and the shared-control
+  link (`g_second_conn_handle`, handle only).
+- USB→BLE serial notifications (`SBP_PROCESS_USBDATA_EVT`) fan out to both
+  links: the primary drives retries, the shared-control link is best-effort;
+  the BLE-Eth tunnel uses the primary only.
+- When the primary drops while the shared-control link is alive, the latter is
+  promoted (MTU / connection-parameter caches reset,
+  `BLE_Eth_OnLinkLost()` drops the stale tunnel state).
+- A third phone (slots full) is disconnected immediately.
+- **ROM hard constraint (verified against the TI/phy6222-derived role layer
+  and on hardware):** with a link up, `START_ADVERTISING_EVT` forces the
+  advertising type to `GAP_ADTYPE_ADV_NONCONN_IND` (non-connectable,
+  undirected). The payload is visible to scanners but no central can connect
+  through it, and iOS settings and most connectability-filtering apps do not
+  show it at all. Therefore **"keep the old phone connected while the new one
+  scans and connects" is not possible on this chip**; the second phone joins
+  through the handover window (section 7), which advertises while the device
+  is fully idle.
 
-### 5.1 ROM hard constraint — why connected advertising never works
+## 6. CH9329 Security Commands `0x22`
 
-Verified against the TI-derived role layer source and confirmed on hardware:
-
-> While a link exists, the role's `START_ADVERTISING_EVT` forces the
-> advertising type to `GAP_ADTYPE_ADV_NONCONN_IND` — non-connectable,
-> undirected. Scanners may see the payload, but no central can connect
-> through it, and phones that filter on connectability (iOS settings, most
-> apps) do not show it at all.
-
-Consequence: **"the old phone stays connected while the new phone connects"
-is physically impossible on this chip.** Any second phone can only join
-while the device is fully idle. That is exactly what the handover window
-automates.
-
-## 6. CH9329 security commands `0x22`
-
-| Sub-cmd | Function | Request payload | Response | Allowed origin |
+| Sub-command | Function | Request payload | Response | Permission |
 | --- | --- | --- | --- | --- |
-| `0x01` | Open pairing window (deprecated) | — | `E2` parameter error | — |
+| `0x01` | Open pairing window (deprecated) | — | `E2` | — |
 | `0x02` | Factory reset security | none | status, then reboot | USB or encrypted BLE |
-| `0x03` | Bond status | none | status, count, max_bonds | USB / BLE |
-| `0x04` | Set pairing PIN | 6 ASCII digits | status | USB or encrypted BLE |
-| `0x05` | Set bond limit | 1 byte, 1..4 | status | USB only |
+| `0x03` | Read bond status | none | status, count, max_bonds | USB / BLE |
+| `0x04` | Set pairing PIN | 6 ASCII bytes | status | USB or encrypted BLE |
+| `0x05` | Set bond limit | 1 byte 1..4 | status | USB only |
 | `0x06` | Read bond limit | none | status, max_bonds | USB / BLE |
-| `0x07` | Read effective PIN | none | status + 6 ASCII digits | USB or encrypted BLE |
-| `0x08` | Set post-pairing visibility | 1 byte, 0/1 | status | USB only |
+| `0x07` | Read effective PIN | none | status + 6 ASCII bytes | USB or encrypted BLE |
+| `0x08` | Set post-pairing visibility | 1 byte 0/1 | status | USB only |
 | `0x09` | Read post-pairing visibility | none | status, visibility | USB / BLE |
-| `0x0A` | Issue one-time invite **and open the handover window** | 2-byte TTL (30..600 s) | status + 6 digits + TTL | USB or encrypted BLE |
+| `0x0A` | Issue one-time invite and auto-open the handover window | 2-byte TTL (30..600 s) | status + 6 ASCII digits + TTL | USB or encrypted BLE |
 | `0x0B` | Cancel invite / handover window | none | status | USB or encrypted BLE |
-| `0x0C` | Invite status | none | status, active, TTL left, window open (u8) | USB / BLE |
-| `0x0D` | Open the handover window | 1 byte, seconds (10..60, clamped) | status, effective seconds | USB or encrypted BLE |
+| `0x0C` | Query invite status | none | status, active, TTL remaining, window open (u8) | USB / BLE |
+| `0x0D` | Open the handover window (start adding a device) | 1-byte window seconds (10..60, clamped) | status, effective seconds | USB or encrypted BLE |
 
-Disambiguation: `0x22` is also used by the BLE-Eth ECM IP commands (payloads
-of 1/9/13/21 bytes). The sub-commands above use 1, 2 or 3 bytes and do not
-collide with those shapes.
+Disambiguation: `0x22` is also used for BLE-Eth ECM IP commands, whose
+payloads are 1/9/13/21 bytes long. The sub-commands above use 1, 2 or 3
+request bytes and do not collide with any known shape.
 
-## 7. Multi-phone sharing (invite code / fixed PIN + handover window)
+## 7. Multi-Phone Sharing (fixed PIN / one-time invite + handover window)
 
-### 7.1 Design constraint
+### 7.1 Design Constraint (why the old link must drop)
 
-The goal: every phone can pair with either the fixed PIN or a one-time
-invite code; several phones can be bonded and connected; control is shared.
-One ROM fact drives the whole design (section 5.1): a second phone can only
-connect while the device is idle. So adding a phone is necessarily
-"disconnect the old link → advertise openly → new phone connects and pairs →
-old phone reconnects (second slot)".
+The sharing goal: **every phone can bond (fixed PIN or one-time invite),
+several phones can be connected at once, and they share control**. One ROM
+hard constraint dominates the implementation:
 
-### 7.2 Pairing credentials: fixed PIN or one-time invite
+> The WCH role layer (TI/phy6222 lineage; verified against role-layer source
+> and on hardware): whenever a link exists, `START_ADVERTISING_EVT` forces the
+> advertising type to `GAP_ADTYPE_ADV_NONCONN_IND` — phones never see it
+> (iOS filters on connectability) or see it but cannot connect.
 
-- **Fixed PIN** — always available. `PasscodeCB()` returns the preset PIN
-  whenever no invite is live.
-- **One-time invite** — `0x22 0x0A` generates a 6-digit random code plus TTL
-  (30..600 s). It is **consumed by the first successful pairing** (`BONDED`
-  clears it); wrong entries do not consume it and it stays retryable within
-  the TTL. While an invite is live, advertising is forced open and the
-  pairing mode is forced to `WAIT_FOR_REQ`, with the device name back in the
-  advertising payload. **Issuing the code automatically opens the handover
-  window** (section 7.3).
+Consequence: **while the device advertises for a new phone, it must be fully
+idle (0 links)**. The second phone therefore always joins through
+"drop the old link → advertise openly → new phone pairs → old phone
+reconnects (second slot)".
 
-Both credentials mix freely: pair with the code when one was issued, or with
-the fixed PIN otherwise. The only gate is the bond-slot rule.
+### 7.2 Pairing Credentials: Fixed PIN or One-Time Invite
 
-### 7.3 The handover window
+- **Fixed PIN**: always available. `PasscodeCB()` returns the preset PIN when
+  no invite is live (factory `666666`, override via `0x22 0x04`).
+- **One-time invite**: `0x22 0x0A` generates a 6-digit random code + TTL
+  (30..600 s). **It is consumed by the first successful pairing only**
+  (cleared on `BONDED`); wrong entries do not consume it and can be retried
+  within the TTL. While an invite is live, advertising is forced open, the
+  pairing mode is forced to `WAIT_FOR_REQ`, and the device name returns to
+  advData. Issuing the code automatically opens the handover window (7.3).
 
-Opening the window (invite command with default 30 s, or `0x22 0x0D` with an
-app-supplied 10..60 s):
+Both credentials mix freely: pair with the invite when one was issued, or with
+the fixed PIN otherwise. The only gate is bond slots: once
+`bondCount >= max_bonds`, the pairing mode is `NO_PAIRING` (default 2 slots —
+two phones share the device with zero configuration).
+
+### 7.3 The Handover Window
+
+Issuing an invite (`0x22 0x0A`) **automatically opens the handover window**
+(default 30 s); `0x22 0x0D` re-opens it within the invite TTL (seconds 10..60,
+clamped and echoed) and also works on the fixed-PIN path alone. Firmware
+behaviour:
 
 1. The expiry time is recorded; **no bond is ever erased**.
-2. With a link up, the old link is dropped ~400 ms after the command response
-   has left (`SBP_SHARE_DISCONNECT_EVT`; 400 ms is the transport bound for
-   letting the answer escape, not a timing guess — the old phone sees a normal
-   disconnect). **Keeping the old link while a second phone connects is not
-   possible on this ROM**: legacy advertising during a connection is forced to
-   non-connectable (phones do not show or connect to it), and the BLE 5.0
-   extended-connectable experiment also failed on hardware (Android could not
-   connect either, same as iOS). The reference manual confirms the BLE 5.3
-   block is ROM-only (reserved memory region, no link-layer register
-   documentation), so there is no way around the role layer.
-3. With no link, advertising refreshes immediately — forced open (full name +
-   `GAP_FILTER_POLICY_ALL` + connectable) and at the spec-minimum 20 ms
-   advertising cadence (`HANDOVER_ADV_INTERVAL`; the normal policy runs at
-   50 ms) so phones find the device in one or two scan sweeps. A unified
+2. With a link up: the response leaves first, then the old link is dropped
+   ~400 ms later (`SBP_SHARE_DISCONNECT_EVT`; 400 ms is the transport bound
+   for letting the answer escape, not a timing guess — the old phone sees a
+   normal disconnect). **Keeping the old link while a second phone connects is
+   not possible on this ROM**: legacy advertising during a connection is
+   forced to non-connectable (phones do not show or connect to it), and the
+   BLE 5.0 extended-connectable experiment also failed on hardware (Android
+   could not connect either, same as iOS). The reference manual confirms the
+   BLE 5.3 block is ROM-only (reserved memory region, no link-layer register
+   documentation, no advertising-parameter API in the library export surface),
+   so there is no way around the role layer.
+3. With no link: advertising refreshes immediately — forced open (full name +
+   `GAP_FILTER_POLICY_ALL` + connectable) and at the spec-minimum **20 ms**
+   cadence (`HANDOVER_ADV_INTERVAL`; the normal policy runs at 50 ms) so
+   phones find the device in one or two scan sweeps. A unified
    `Peripheral_CloseHandoverWindow()` restores the cadence and pairing mode.
-4. **The last 3 seconds of the window fast-blink the LED** (`SBP_WINDOW_WARN_EVT`):
-   blue on the RGB ring, rapid blink on KeyMod's PWM LED, so both people see
-   the deadline approaching.
+4. **The last 3 seconds of the window fast-blink the LED**
+   (`SBP_WINDOW_WARN_EVT`; blue flash on the RGB ring, rapid blink on KeyMod's
+   PWM LED) so both people see the deadline approaching; the normal indicator
+   returns automatically at expiry.
 5. **The previous owner's reconnects are refused during the window:**
    `LinkEstablished()` recognises the peer from the cached owner address and
    disconnects it immediately — the only reliable rejection the ROM offers,
    with no timing dependency. Any other peer (the invited phone) is accepted.
 6. **Window expiry** (checked by the periodic task, which stays armed while
-   idle during the window): the window closes and the normal visibility
-   policy resumes. The old phone's app auto-reconnects and everything is back
-   to normal. The invite survives until its TTL, so the window can be opened
+   idle during the window): the window closes and the normal visibility policy
+   resumes. The old phone's app auto-reconnects and everything is back to
+   normal. The invite survives until its TTL, so the window can be opened
    again with `0x0D`.
-7. **The invited phone pairs successfully** (`BONDED`): the invite is
-   consumed and the window closes immediately — the owner's reconnect is no
-   longer refused, and both phones now sit on the two slots in shared-control
-   mode.
-8. **Cancel** (`0x0B`: clears the invite, closes the window and revokes a
+7. **The invited phone pairs successfully** (`BONDED`): the invite is consumed
+   and the window closes immediately — the owner's reconnect is no longer
+   refused, and both phones now sit on the two slots in shared-control mode.
+8. **Cancel** (`0x0B`): clears the invite, closes the window and revokes a
    scheduled disconnect. Note that once the window has dropped the old link,
    BLE can no longer deliver `0x0B` — cancellation then requires USB or
    simply waiting out the window.
 
-No step guesses timing. The only constant delay (400 ms) is the transport
-bound for letting the response leave. Everything else is event-driven
-(connect, pairing complete, window expiry); phone speed changes *when* events
-happen, never *whether* the mechanism works. The owner can never be locked
-out for long: the window is ≤60 s, user-triggered, and self-restoring.
+Design principle: **no step guesses timing**. The only constant delay (400 ms)
+is the transport bound for letting the response leave. Everything else is
+event-driven (connect, pairing complete, window expiry); phone speed changes
+*when* events happen, never *whether* the mechanism works. The owner can never
+be locked out for long: the window is ≤60 s, user-triggered, and
+self-restoring.
 
 Time base: the TMOS system clock counts 0.625 ms ticks (1600/s). Window and
 invite TTL conversions go through `TMOS_TICKS_PER_SEC` — an earlier `×1000`
-unit bug made a 30 s window last only 18.75 s, fixed 2026-12-03.
+unit bug made a 30 s window last only 18.75 s, fixed on 2026-12-03.
 
 ### 7.4 Sequence
 
@@ -294,10 +316,10 @@ sequenceDiagram
 
     Host->>FW: 0x22 0x0A + TTL
     FW-->>Host: status + 6-digit invite + TTL
-    FW->>FW: handover window opens (default 30 s)
+    FW->>FW: handover window opens automatically (default 30 s)
     FW->>FW: old link dropped ~400 ms later (connected advertising is not possible)
     Old->>FW: link disconnected
-    FW->>FW: idle legacy advertising (full name, open policy, connectable)
+    FW->>FW: idle legacy advertising (full name, open policy, 20 ms cadence)
     New->>FW: scans, connects; pairing with invite or fixed PIN
     FW->>FW: BONDED → invite consumed, window closed
     Old->>FW: old phone reconnects (second slot)
@@ -308,57 +330,65 @@ Degraded path when the new phone never shows up: the window expires → normal
 advertising policy resumes → the old phone reconnects → back to the initial
 state, at the cost of the window duration only.
 
-### 7.5 Two links at once
+### 7.5 Two Links at Once
 
-With both phones connected, the primary link owns the BLE-Eth tunnel and all
-link-level state; USB→BLE notifications fan out to both links (best-effort on
-the shared-control peer). When the primary dies, the shared-control peer is
-promoted automatically. Security requests (`SBP_SECURITY_REQ_EVT`) cover both
-links, so a bonded shared-control peer encrypts immediately and an unpaired
-one gets its PIN prompt.
+With both phones online: the primary owns the BLE-Eth tunnel and all
+link-level state; USB→BLE notifications go to both (shared-control link
+best-effort). When the primary drops, the shared-control link is promoted
+automatically. Phones on the shared-control link also receive the
+firmware-initiated encryption request (`SBP_SECURITY_REQ_EVT` covers both
+links).
+
+Identity note: the peer address cached at link establishment (`g_owner_addr`)
+identifies the previous owner's reconnect while "window open + idle" and
+rejects it; after the window closes the same reconnect is accepted. iOS
+address rotation does not cause false rejections — a rotated address outside
+the resolving list is treated as a new peer, and new peers are accepted once
+the window is closed anyway.
 
 ## 8. Troubleshooting
 
-| Symptom | Most likely cause | How to check |
+| Symptom | Most likely cause | Check |
 | --- | --- | --- |
-| Phone cannot see the device at all | Advertising off; or `visibility=1` with bonds and the name hidden from advData | `0x22 0x09` for visibility; look for the FFF0 UUID with nRF Connect |
-| Visible but connection refused | `GAP_FILTER_POLICY_WHITE` and the device is not whitelisted | Disable the visibility restriction or issue an invite |
-| Connected but pairing fails | `pairMode=NO_PAIRING` — bond slots full | `0x22 0x03`; raise `max_bonds` temporarily |
-| Wrong pairing code | Invite expired or already consumed; or the fixed PIN was changed | `0x22 0x0C`; `0x22 0x07` |
-| New phone cannot see the device during sharing | Window not open or already expired — a connected device can only send non-connectable advertising | Issuing `0x22 0x0A` opens the window automatically (the old phone disconnects first); `0x0C` shows the window state, `0x0D` re-opens it |
-| Previous phone cannot reconnect during sharing | Owner reconnects are refused by design while the window is open | Wait for expiry (≤60 s) or cancel via USB `0x0B` |
-| A third phone cannot connect | Bond slots and/or connection slots full (2 by default each) | `0x22 0x03` and `0x22 0x05`; connection slots are fixed |
-| Device never advertises after a disconnect | The enable bit was cleared by `GAP_END_DISCOVERABLE_DONE_EVENT` between stop and restart (fixed 2026-12-02: restart deferred to `SBP_ADV_RESTART_EVT`) | Update firmware; observe whether the LED freezes on the disconnected colour |
+| Phone cannot see the device at all | Advertising off; or `visibility=1` with a bond present hides the name from advData | `0x22 0x09` to read visibility; look for the FFF0 UUID with nRF Connect |
+| Device visible but connection refused | `GAP_FILTER_POLICY_WHITE` and the phone is not white-listed | Disable the visibility restriction or issue an invite |
+| Connected but pairing impossible | `pairMode=NO_PAIRING` (bond slots full) | `0x22 0x03` for the bond count; raise `max_bonds` temporarily |
+| Wrong pairing code | Invite expired or already consumed; or the fixed PIN was changed | `0x22 0x0C` for the invite; `0x22 0x07` for the effective PIN |
+| New phone cannot find the device while sharing | Window not open or expired: with the device still connected the ROM can only send non-connectable advertising (iOS does not show it) | `0x22 0x0A` opens the window automatically (the old phone drops first); `0x0C` for window state, `0x0D` to re-open |
+| Old phone cannot reconnect during the handover window | Reconnects are refused by design while the window is open (so the old phone cannot take the window back) | Resolves automatically at expiry (≤60 s); or send `0x0B` to cancel early |
+| Third phone cannot join after the handover | Bond or connection slots full (2 each by default) | `0x22 0x03` for bonds, `0x22 0x05` to raise the limit; connection slots are fixed at 2 |
+| Device goes permanently silent after a disconnect | `GAP_END_DISCOVERABLE_DONE_EVENT` wiped the enable flag between stop and restart (fixed 2026-12-02: restart deferred to `SBP_ADV_RESTART_EVT`) | Update firmware; on reproduction watch whether the LED freezes on the disconnected colour |
 
-LED states: 0 = uninitialised, 1 = advertising, 2 = connected, 3 = disconnected,
-4 = error, 5 = pairing succeeded (flash), 6 = pairing failed (flash).
+LED state legend: 0 = uninitialised, 1 = advertising, 2 = connected,
+3 = disconnected, 4 = error, 5 = pairing-success flash, 6 = pairing-failure
+flash, 7 = handover window closing (fast blink).
 
-## 9. Test matrix
+## 9. Test Matrix
 
 | # | Scenario | Expected |
 | --- | --- | --- |
-| T1 | Unpaired: any phone may scan and pair | Factory PIN 666666 works |
-| T2 | `visibility=1`, bond exists, bonded phone reconnects | Automatic reconnection |
-| T3 | `visibility=1`, bond exists, stranger scans | advData has no name; whitelist enforced |
-| T4 | `0x22 0x05` raises the limit to 4 | New pairings accepted up to the fourth phone |
-| T5 | PIN set with `0x22 0x04`, then power cycle | New PIN effective |
-| T6 | Visibility changed, then device renamed | Name policy still applied, no leak into advData |
-| T7 | `0x22 0x0A` with the old phone connected | Response first; window opens; old phone drops ~400 ms later |
-| T8 | `0x22 0x0D` re-opens the window within the TTL | Device advertises openly again |
+| T1 | Unpaired: any phone can scan and pair | Default PIN 666666 works |
+| T2 | `visibility=1` with a bond, bonded phone reconnects | Auto-reconnect succeeds |
+| T3 | `visibility=1` with a bond, unknown phone scans | No name in advData; white-list policy enforced |
+| T4 | `0x22 0x05` raises the limit to 4 | New pairing refused only from the fifth phone on |
+| T5 | `0x22 0x04` sets a PIN, then power cycle | New PIN effective |
+| T6 | `0x22 0x08` sets visibility, then rename | Name policy still enforced, no leak into advData |
+| T7 | `0x22 0x0A` with the old phone connected | Response returns first, window opens, old phone drops ~400 ms later |
+| T8 | `0x22 0x0D` re-opens the window (within invite TTL) | The old phone (if reconnected) is dropped again; advertising re-opens |
 | T9 | New phone pairs with the invite inside the window | Pairing succeeds, window closes, invite consumed |
-| T10 | New phone pairs with the fixed PIN (no invite issued) | Also succeeds — credentials mix |
-| T11 | Previous phone reconnects inside the window | Immediately disconnected (by design) |
-| T12 | Window expires with no new phone | Normal policy resumes; old phone auto-reconnects |
-| T13 | After successful pairing the old phone reconnects | Both phones online, one slot each, both notified |
-| T14 | Wrong code entry, then retry | Invite still valid within TTL; wrong entries do not consume it |
-| T15 | `0x0B` cancel with the window open and the old link gone | Advertising back to normal; old phone reconnects; bonds intact |
-| T16 | `visibility=1`, new phone paired, then disconnects | Whitelist + hidden name restored; unbonded phones rejected |
-| T17 | Both phones online; primary link drops | Shared-control peer promoted; device keeps working |
-| T18 | Factory reset | Bonds, PIN override, slot limit, visibility, invite, window all default |
+| T10 | New phone pairs with the fixed PIN inside the window (no invite issued) | Also succeeds — credentials mix freely |
+| T11 | Old phone reconnects inside the window | Disconnected immediately (refused by design) |
+| T12 | Window expires with no new phone | Normal advertising resumes, old phone reconnects, state restored |
+| T13 | Old phone reconnects after the new phone paired | Both phones online (one slot each), both receive notifications |
+| T14 | Wrong code entry, then retry | Invite still valid within the TTL; wrong entries do not consume it |
+| T15 | `0x0B` cancel (window open, old phone already dropped) | Advertising back to normal, old phone reconnects directly, bonds intact |
+| T16 | `visibility=1`, new phone pairs then disconnects | White list + hidden name restored, unpaired devices refused |
+| T17 | Primary link drops with both phones online | Shared-control link is promoted, device keeps working |
+| T18 | Factory reset | Bonds, PIN override, slots, visibility, invite and window all reset to defaults |
 
 ## 10. References
 
-- `docs/ble-pairing-design.md` — design decisions and the original test matrix
-- `docs/ch9329-communication-protocol.md` — command protocol and byte formats
-- `docs/pairing-code-guide.md` — pairing-code usage guide
-- `docs/ble-pairing-security-user-guide.md` — end-user operation guide
+- `docs/ble-pairing-design.md`: design decisions and the original test matrix
+- `docs/ch9329-communication-protocol.md`: command protocol and byte formats
+- `docs/pairing_code_guide.md`: pairing-code usage guide
+- `docs/ble-pairing-security-user-guide.md`: end-user operation guide

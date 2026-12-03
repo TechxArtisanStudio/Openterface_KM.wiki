@@ -237,13 +237,16 @@ Opening the window (invite command with default 30 s, or `0x22 0x0D` with an
 app-supplied 10..60 s):
 
 1. The expiry time is recorded; **no bond is ever erased**.
-2. With a link up, the window first tries **BLE 5.0 extended connectable
-   advertising** (`GAP_ADTYPE_EXT_CONN_UNDIRECT`) on the live link. If the
-   invited phone connects within 5 seconds (second slot), the previous owner
-   never drops and both phones go straight into shared control. If no second
-   link arrived within 5 s (the ROM may still downgrade advertising during a
-   connection — to be confirmed on hardware), the fallback drops the old link
-   and the proven idle legacy advertising runs for the rest of the window.
+2. With a link up, the old link is dropped ~400 ms after the command response
+   has left (`SBP_SHARE_DISCONNECT_EVT`; 400 ms is the transport bound for
+   letting the answer escape, not a timing guess — the old phone sees a normal
+   disconnect). **Keeping the old link while a second phone connects is not
+   possible on this ROM**: legacy advertising during a connection is forced to
+   non-connectable (phones do not show or connect to it), and the BLE 5.0
+   extended-connectable experiment also failed on hardware (Android could not
+   connect either, same as iOS). The reference manual confirms the BLE 5.3
+   block is ROM-only (reserved memory region, no link-layer register
+   documentation), so there is no way around the role layer.
 3. With no link, advertising refreshes immediately — forced open (full name +
    `GAP_FILTER_POLICY_ALL` + connectable) while the window is open.
 4. **The previous owner's reconnects are refused during the window:**
@@ -282,18 +285,13 @@ sequenceDiagram
     Host->>FW: 0x22 0x0A + TTL
     FW-->>Host: status + 6-digit invite + TTL
     FW->>FW: handover window opens (default 30 s)
-    FW->>FW: tries BLE 5.0 EXT connectable adv on the live link
-    alt new phone connects within 5 s (EXT works)
-        FW->>FW: fallback cancelled; nobody drops; second slot taken
-        Note over Old,New: both phones online, shared control
-    else no new link within 5 s (EXT unusable)
-        FW->>FW: fallback drops old link; idle legacy advertising opens
-        Old->>FW: link disconnected
-        New->>FW: scans, connects; pairing with invite or fixed PIN
-        FW->>FW: BONDED → invite consumed, window closed
-        Old->>FW: old phone reconnects (second slot)
-        Note over Old,New: both phones online, shared control
-    end
+    FW->>FW: old link dropped ~400 ms later (connected advertising is not possible)
+    Old->>FW: link disconnected
+    FW->>FW: idle legacy advertising (full name, open policy, connectable)
+    New->>FW: scans, connects; pairing with invite or fixed PIN
+    FW->>FW: BONDED → invite consumed, window closed
+    Old->>FW: old phone reconnects (second slot)
+    Note over Old,New: both phones online, shared control
 ```
 
 Degraded path when the new phone never shows up: the window expires → normal

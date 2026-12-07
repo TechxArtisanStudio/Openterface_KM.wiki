@@ -4,6 +4,8 @@ User-facing documentation for Openterface KVM devices.
 
 ## Guides
 
+- [KeyMod Network Configuration](KeyMod-Network-Configuration) — USB ECM
+  bridge and BLE-ETH tunnel, addressing, runtime IP changes.
 - [BLE Pairing Code Security](BLE-Pairing-Code-Security)
 - [Sharing & Invite Codes](One-Time-Invite-Code) — let another phone pair with
   a one-time invite code or the fixed PIN, and share the KVM between phones.

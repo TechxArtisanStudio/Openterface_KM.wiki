@@ -9,6 +9,11 @@ customize on an Openterface KVM: the **Bluetooth pairing code** and the
 for advanced users, over USB. Both are saved in the device's Flash memory and
 survive power cycles.
 
+> **While the device is shared with a temporary phone (a guest), change both
+> settings over USB.** A guest cannot change them, and the KVM refuses these
+> commands over Bluetooth while a guest is paired. See
+> [Guest Authority Gating](Guest-Authority-Gating).
+
 ## At a glance
 
 | Setting | Factory default | Limits | Where to change it | Takes effect |

@@ -80,6 +80,12 @@ the app can open it again (the code stays valid until it expires).
 
 ## 5. Limits and good-to-know
 
+- **The invited phone is a guest.** It can control the KVM, but it cannot
+  re-share it, read or change the pairing code, rename the device, change the
+  network settings, erase the device, or reboot it. Those commands are refused
+  over Bluetooth as soon as the guest is paired; manage a shared device over
+  USB (or with the 5-second BOOT reset). See
+  [Guest Authority Gating](Guest-Authority-Gating).
 - **Keep the invite code private for its lifetime.** Anyone who sees it within
   the time limit can pair first, because the first successful pairing
   consumes it. The fixed PIN always works as a fallback.

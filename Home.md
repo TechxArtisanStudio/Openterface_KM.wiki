@@ -17,3 +17,6 @@ User-facing documentation for Openterface KVM devices.
 - [BLE Pairing, Visibility and Sharing Mechanism](BLE-Pairing-and-Sharing-Mechanism)
   — firmware internals: bonds, PIN, advertising policy, invite codes and the
   handover flow.
+- [Guest Authority Gating](Guest-Authority-Gating)
+  — what an invite-paired (guest) phone may and may not do, and why the
+  restriction is based on the bond count.

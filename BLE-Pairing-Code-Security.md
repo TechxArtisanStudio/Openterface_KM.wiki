@@ -44,13 +44,71 @@ is not a secret. Change it after the first pairing.
 
 ## 3. Pairing a phone for the first time
 
-1. Make sure no other phone is currently paired. If one is, remove it first
-   (see section 5) or perform a factory reset (see section 6).
-2. Open your phone's Bluetooth settings and select the KVM. The default name is
-   `KeyMod`. A custom name may have been set.
-3. When the phone asks for a PIN, enter the current code. Out of the box this is
-   `666666`.
-4. Confirm the pairing. The LED confirms success (see section 9).
+The pairing code is requested **once per phone**, during the very first pairing.
+Reconnects use the key stored at that moment and never ask again.
+
+### 3.1 Before you start
+
+- The KVM is powered and advertising: the LED blinks slowly (section 9).
+- No other phone is paired. The default limit is one phone; if a slot is
+  occupied, remove the old phone first (section 5) or reset the KVM (section 6).
+- Bluetooth is on and the phone is within a few meters of the KVM.
+- You know the code currently in effect: `666666` from the factory, or the
+  custom code you set later.
+
+### 3.2 Pairing on iPhone or iPad
+
+1. Open **Settings → Bluetooth**.
+2. Find the KVM in the list (default name `KeyMod`; a custom name may have been
+   set) and tap it.
+3. When the **Bluetooth Pairing Request** dialog appears, type the six-digit
+   code and tap **Pair**.
+4. The phone shows the device as connected. On the KVM the LED gives the
+   pairing-success signal (section 9).
+
+The system dialog is the only place the code is entered; the companion app
+cannot fill it in for you. iOS remembers the pairing, so later reconnects do
+not show the dialog again.
+
+### 3.3 Pairing on Android
+
+1. Open **Settings → Bluetooth** (labels such as *Connected devices* vary by
+   manufacturer).
+2. Tap the KVM (default name `KeyMod`) and choose **Pair**.
+3. Enter the six-digit code in the dialog and confirm (**Pair** / **OK**).
+4. The phone lists the KVM as connected and the KVM LED confirms success
+   (section 9).
+
+Some Android versions show the request as a notification instead of a dialog;
+open the notification to enter the code.
+
+### 3.4 Using an invite code instead of the fixed PIN
+
+If the owner of the KVM issued a one-time invite code, type it in the same
+pairing dialog. While it is valid the invite replaces the fixed PIN and works
+for exactly one successful pairing; the fixed PIN works again afterwards.
+See [Sharing & Invite Codes](https://github.com/TechxArtisanStudio/Openterface_KM/wiki/One-Time-Invite-Code).
+
+### 3.5 If the code is rejected
+
+- Check that you typed six digits and the code currently in effect — a custom
+  code may differ from `666666`.
+- If pairing fails, the phone disconnects. Tap the KVM again to retry; the PIN
+  dialog reappears.
+- If it keeps failing on iOS, remove ("Forget This Device") the KVM in the
+  phone's Bluetooth settings, make sure the KVM pairing slot is free, and try
+  again.
+- If the KVM still holds a pairing for this phone from before a reset, the
+  phone may try to reconnect with a stale key and fail: forget the KVM on the
+  phone, then pair again.
+
+### 3.6 After pairing
+
+- Open the companion app; the link is already encrypted, no extra step is
+  needed.
+- Subsequent reconnects use the stored key and do not ask for the code.
+- Changing the code later does not affect phones that are already paired; it
+  applies to the next phone that pairs.
 
 **Pair in a private place and change the code immediately.** Until a phone is
 paired, anyone nearby who knows `666666` can take the single pairing slot. Once

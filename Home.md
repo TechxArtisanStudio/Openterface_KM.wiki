@@ -13,9 +13,9 @@ User-facing documentation for Openterface KVM devices.
   CDC-NCM on both ports, addressing, verification, NCM vs ECM.
 - [KeyMod Network Configuration](KeyMod-Network-Configuration) — USB ECM/NCM
   bridge and BLE-ETH tunnel, addressing, runtime IP changes.
-- [Wireless SSH over Bluetooth](BLE-ETH-SSH) — a TCP path to the target with no
-  second cable: proxy, interactive and scripted SSH, and the five faults that all
-  look like silence.
+- [Wireless SSH over Bluetooth](Wireless-SSH-over-Bluetooth) — a TCP path to the
+  target with no second cable: proxy, interactive and scripted SSH, and the five
+  faults that all look like silence.
 - [BLE Pairing Code Security](BLE-Pairing-Code-Security)
 - [Sharing & Invite Codes](One-Time-Invite-Code) — let another phone pair with
   a one-time invite code or the fixed PIN, and share the KVM between phones.

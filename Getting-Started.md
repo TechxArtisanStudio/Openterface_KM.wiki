@@ -46,7 +46,7 @@ default, is unaffected — every model presents the same network on both ports.
 | --- | --- | --- |
 | Type and move the mouse on the target | Bluetooth from the KeyCmd app, or the cable | [KeyMod Network Configuration](KeyMod-Network-Configuration) |
 | A network between your computer and the target over the cable | CDC-NCM, on by default | [NCM Network Bridge](NCM-Network-Bridge) |
-| SSH into the target with no second cable | BLE-ETH tunnel | [Wireless SSH over Bluetooth](BLE-ETH-SSH) |
+| SSH into the target with no second cable | BLE-ETH tunnel | [Wireless SSH over Bluetooth](Wireless-SSH-over-Bluetooth) |
 | Pair a second phone, or share the KVM | invite codes, PIN | [Sharing & Invite Codes](One-Time-Invite-Code) |
 | Change the PIN or rename the device | BLE commands / the app | [Customizing the Pairing Code and Device Name](Customizing-Pairing-Code-and-Device-Name) |
 
@@ -120,7 +120,7 @@ python3 tools/ssh_through_ble_eth.py --device-name KeyMod --user <name>
 
 Expect roughly 0.5 MiB/s and keep terminal windows modest for full-screen apps.
 The calibration ladder and the five silent failure modes are on
-[Wireless SSH over Bluetooth](BLE-ETH-SSH).
+[Wireless SSH over Bluetooth](Wireless-SSH-over-Bluetooth).
 
 ## 7. The BOOT button does two different things
 
@@ -161,13 +161,13 @@ Two things that surprise people after a flash:
   pairing, and commands sent during that window are silently dropped — connect
   again and everything answers
 
-Both are covered in [Wireless SSH over Bluetooth](BLE-ETH-SSH) §9.
+Both are covered in [Wireless SSH over Bluetooth](Wireless-SSH-over-Bluetooth) §9.
 
 ## 9. Where to go next
 
 - [NCM Network Bridge](NCM-Network-Bridge) — the wired network, default build
 - [KeyMod Network Configuration](KeyMod-Network-Configuration) — addresses, runtime changes, ECM/NCM selection
-- [Wireless SSH over Bluetooth](BLE-ETH-SSH) — cable-free TCP to the target
+- [Wireless SSH over Bluetooth](Wireless-SSH-over-Bluetooth) — cable-free TCP to the target
 - [BLE Pairing Code Security](BLE-Pairing-Code-Security) — the PIN, and what it does and does not protect
 - [Sharing & Invite Codes](One-Time-Invite-Code) — handing the KVM to another phone temporarily
 - [Customizing the Pairing Code and Device Name](Customizing-Pairing-Code-and-Device-Name)

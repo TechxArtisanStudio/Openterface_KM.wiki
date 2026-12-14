@@ -4,6 +4,8 @@ User-facing documentation for Openterface KVM devices.
 
 ## Guides
 
+- [NCM Network Bridge](NCM-Network-Bridge) — the default USB network link:
+  CDC-NCM on both ports, addressing, verification, NCM vs ECM.
 - [KeyMod Network Configuration](KeyMod-Network-Configuration) — USB ECM
   bridge and BLE-ETH tunnel, addressing, runtime IP changes.
 - [BLE Pairing Code Security](BLE-Pairing-Code-Security)

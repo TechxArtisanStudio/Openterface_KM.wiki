@@ -1,6 +1,12 @@
 # KeyMod Network Configuration Guide
 
 > This page mirrors [docs/keymod-network-configuration.md](https://github.com/TechxArtisanStudio/Openterface_KM/blob/main/docs/keymod-network-configuration.md) in the repository.
+>
+> **Since 2026-11-28 the shipping KeyMod images use CDC-NCM, not ECM.** The
+> addressing, the DHCP behaviour and the `0x26`/`0x27` configuration commands on
+> this page apply to both transports, but the NCM link has its own page:
+> [NCM Network Bridge](NCM-Network-Bridge). Read that one first unless you built
+> with `--ecm` on purpose.
 
 This guide explains how to configure the two network paths provided by the KeyMod / KVM-GO firmware:
 
@@ -20,7 +26,7 @@ Related documentation:
 
 | Scenario | Recommended path | Host requirements |
 | --- | --- | --- |
-| Both computers have a USB port; low-latency direct link (SSH/file transfer/any TCP) | USB ECM bridge | Host can bind a CDC-ECM NIC (macOS, Linux; stock Windows cannot) |
+| Both computers have a USB port; low-latency direct link (SSH/file transfer/any TCP) | USB NCM bridge (default; ECM with `--ecm`) | any modern OS: Windows through its in-box NCM driver, macOS/Linux through the class driver |
 | Host can only use BLE (e.g. Windows does not bind ECM, or wireless is required) | BLE-ETH TCP tunnel | BLE-capable host + Python `bleak` |
 | Hands-free tunnel that opens as soon as BLE connects | BLE-ETH + `SET_DEFAULT` | Same as above |
 
@@ -28,11 +34,20 @@ Shipping images (see [build/makefile](https://github.com/TechxArtisanStudio/Open
 
 | Product | Build | USB work mode | Host-facing functions | Target-facing functions |
 | --- | --- | --- | --- | --- |
-| KeyMod Plus | `./build.sh keymod-plus` | `hid_acm_ecm_bridge` (7) | CDC ACM + CDC ECM | HID + CDC ECM |
-| KeyMod Plus Beta | `PRODUCT=keymod-plus-beta` | `hid_acm_ecm_bridge` (7) | CDC ACM + CDC ECM | HID + CDC ECM |
-| KeyMod Mini | `./build.sh keymod-mini` | `hid_ecm_bridge` (4) | CDC ECM | HID + CDC ECM |
+| KeyMod Plus | `./build.sh keymod-plus` | `hid_ncm_bridge` (8) | CDC NCM | HID + CDC NCM |
+| KeyMod Plus Beta | `./build.sh keymod-plus-beta` | `hid_ncm_bridge` (8) | CDC NCM | HID + CDC NCM |
+| KeyMod Mini | `./build.sh keymod-mini` | `hid_ncm_bridge` (8) | CDC NCM | HID + CDC NCM |
+| KeyMod Plus / Beta, ECM | `./build.sh --ecm keymod-plus` | `hid_acm_ecm_bridge` (7) | CDC ACM + CDC ECM | HID + CDC ECM |
+| KeyMod Mini, ECM | `./build.sh --ecm keymod-mini` | `hid_ecm_bridge` (4) | CDC ECM | HID + CDC ECM |
 
-All shipping images enable runtime USB profile switching (`USB_WORK_MODE_RUNTIME_PROFILES=1`). The `0x30` command can read, write and clear the stored mode, and supports modes 1-7 as reported by the device's capability mask. A mode change only takes effect after a reset/re-enumeration. Windows helper:
+Shipping images pin `USB_WORK_MODE_RUNTIME_PROFILES=0`: compiling every
+descriptor variant of the mode into one image overflows RAM on these boards, and
+CI has built them this way since the NCM work landed. The stored mode can still
+be read, written and cleared with the `0x30` command, but an image only carries
+the descriptor set of the transport it was built for — see
+[controllable-usb-endpoint-modes.md](https://github.com/TechxArtisanStudio/Openterface_KM/blob/main/docs/controllable-usb-endpoint-modes.md)
+for what that means for switching. A mode change always needs a
+reset/re-enumeration to take effect. Windows helper:
 
 ```powershell
 python tests/test_usb_mode_hid_windows.py --write-mode 7 --reboot

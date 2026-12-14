@@ -49,8 +49,8 @@ when you build a KeyMod Plus image in NCM mode.
 | --- | --- | --- |
 | Operator PC (host port) | `192.168.20.1` | offered over DHCP, 1 h lease |
 | Target PC (target port) | `192.168.20.2` | offered over DHCP, 5 min lease |
-| Firmware, host side | `192.168.20.3` | answers ARP/ICMP, runs the portal |
-| Firmware, target side | `192.168.20.5` | answers ARP/ICMP, runs the portal |
+| Firmware, host side | `192.168.20.3` | answers ARP/ICMP, runs the DHCP server |
+| Firmware, target side | `192.168.20.5` | answers ARP/ICMP, runs the DHCP server |
 | Subnet mask | `255.255.255.0` | same on both sides |
 
 **No default gateway is advertised, on purpose.** A gateway would make your
